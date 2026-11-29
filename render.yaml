@@ -1,0 +1,30 @@
+# Render Blueprint for the hosted replayagent service.
+# Deploy: Render dashboard -> New -> Blueprint -> connect this repo
+# (sign in with GitHub). Render builds the Dockerfile and provisions the
+# service, disk, and admin key below.
+#
+# Plan note: the "starter" plan ($7/mo) is the cheapest Render tier that
+# supports persistent disks. On the free tier the filesystem is EPHEMERAL —
+# the service would run, but the SQLite database resets on every deploy,
+# restart, and spin-down, so tenants/runs would not survive. The 1 GB disk
+# below costs $0.25/mo.
+services:
+  - type: web
+    name: replayagent-hosted
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    healthCheckPath: /healthz
+    envVars:
+      # Admin key gates POST /v1/tenants. Render generates a random value;
+      # read it in the dashboard (Environment tab) after the first deploy.
+      - key: REPLAYAGENT_HOSTED_ADMIN_KEY
+        generateValue: true
+      # SQLite file on the persistent disk (also the Dockerfile default;
+      # stated here so it is visible in the dashboard).
+      - key: REPLAYAGENT_HOSTED_DB
+        value: /data/hosted.db
+    disk:
+      name: replayagent-data
+      mountPath: /data
+      sizeGB: 1

@@ -142,10 +142,15 @@ def create_server(
 
 def main() -> None:
     db = os.environ.get("REPLAYAGENT_HOSTED_DB", str(DEFAULT_DB))
-    port = int(os.environ.get("REPLAYAGENT_HOSTED_PORT", "8000"))
+    # REPLAYAGENT_HOSTED_PORT wins; fall back to the PORT env var that most
+    # PaaS hosts (Render, Fly.io, Railway, Heroku) inject.
+    port = int(os.environ.get("REPLAYAGENT_HOSTED_PORT") or os.environ.get("PORT", "8000"))
+    # Defaults to loopback for local use; set REPLAYAGENT_HOSTED_HOST=0.0.0.0
+    # when running behind a platform router / in a container.
+    host = os.environ.get("REPLAYAGENT_HOSTED_HOST", "127.0.0.1")
     admin_key = os.environ.get("REPLAYAGENT_HOSTED_ADMIN_KEY") or None
-    server = create_server(db_path=db, port=port, admin_key=admin_key)
-    print(f"replayagent hosted service on http://127.0.0.1:{port} (db: {db})")
+    server = create_server(db_path=db, host=host, port=port, admin_key=admin_key)
+    print(f"replayagent hosted service on http://{host}:{port} (db: {db})")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
