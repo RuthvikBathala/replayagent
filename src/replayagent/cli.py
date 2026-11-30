@@ -20,7 +20,7 @@ from replayagent.ingest import (
     promote_draft,
     save_ingested,
 )
-from replayagent.judges import Judge, get_judge
+from replayagent.judges import Judge, ToolCallJudge, get_judge
 from replayagent.recorder import DEFAULT_STORE_DIR, Recorder, list_runs, load_run
 from replayagent.recorder import record as new_recording
 from replayagent.replay import AgentFn
@@ -70,16 +70,40 @@ def _load_agent_fn(spec: str | None) -> AgentFn:
     return fn  # type: ignore[return-value]
 
 
-def _build_judges(names: list[str]) -> list[Judge]:
-    return [get_judge(name) for name in names]
+def _build_judges(
+    names: list[str], tools_mode: str = "strict", check_arguments: bool = False
+) -> list[Judge]:
+    """Instantiate judges by short name.
+
+    The ``tools`` judge honours ``--tools-mode`` / ``--check-args``: its
+    comparison mode (strict / unordered / subset / superset, following
+    LangChain agentevals) and whether call arguments are compared as
+    well as names. Other judges ignore those options.
+    """
+    if tools_mode not in ToolCallJudge._MODES:
+        raise typer.BadParameter(
+            f"--tools-mode must be one of {', '.join(ToolCallJudge._MODES)}, got {tools_mode!r}"
+        )
+    judges: list[Judge] = []
+    for name in names:
+        if name == "tools":
+            judges.append(ToolCallJudge(mode=tools_mode, check_arguments=check_arguments))
+        else:
+            judges.append(get_judge(name))
+    return judges
 
 
 def _run_eval(
-    baseline_id: str, candidate_id: str, judge_names: list[str], store_dir: Path | None
+    baseline_id: str,
+    candidate_id: str,
+    judge_names: list[str],
+    store_dir: Path | None,
+    tools_mode: str = "strict",
+    check_arguments: bool = False,
 ) -> int:
     baseline = load_run(baseline_id, store_dir)
     candidate = load_run(candidate_id, store_dir)
-    judges = _build_judges(judge_names)
+    judges = _build_judges(judge_names, tools_mode, check_arguments)
     diff = diff_trajectories(baseline, candidate, judges=judges)
     terminal_report(diff, console)
     return 1 if diff.is_regression else 0
@@ -149,6 +173,14 @@ def replay(
     ),
     model: str | None = typer.Option(None, "--model", help="Model label for the replayed run."),
     judge: list[str] = typer.Option(DEFAULT_JUDGES, "--judge", help="Judges to run after replay."),
+    tools_mode: str = typer.Option(
+        "strict",
+        "--tools-mode",
+        help="Tool-call judge mode: strict | unordered | subset | superset.",
+    ),
+    check_args: bool = typer.Option(
+        False, "--check-args", help="Also compare tool call arguments, not just names."
+    ),
     store_dir: Path | None = typer.Option(None, "--store-dir", help="Run store directory."),
 ) -> None:
     """Replay a recorded run's input with an agent and diff the result."""
@@ -162,7 +194,7 @@ def replay(
         agent_fn = _load_agent_fn(agent)
     new_traj = replay_run(run_id, agent_fn, model=model, store_dir=store_dir)
     console.print(f"[green]Replayed run[/green] [bold]{new_traj.run_id}[/bold] (from {run_id})")
-    code = _run_eval(run_id, new_traj.run_id, judge, store_dir)
+    code = _run_eval(run_id, new_traj.run_id, judge, store_dir, tools_mode, check_args)
     raise typer.Exit(code=code)
 
 
@@ -171,10 +203,18 @@ def eval(
     run_id: str = typer.Argument(..., help="Baseline run id."),
     candidate: str = typer.Option(..., "--candidate", help="Replayed run id to compare."),
     judge: list[str] = typer.Option(DEFAULT_JUDGES, "--judge", help="Judges to run."),
+    tools_mode: str = typer.Option(
+        "strict",
+        "--tools-mode",
+        help="Tool-call judge mode: strict | unordered | subset | superset.",
+    ),
+    check_args: bool = typer.Option(
+        False, "--check-args", help="Also compare tool call arguments, not just names."
+    ),
     store_dir: Path | None = typer.Option(None, "--store-dir", help="Run store directory."),
 ) -> None:
     """Evaluate a replayed run against its baseline. Exits 1 on regression (CI-friendly)."""
-    code = _run_eval(run_id, candidate, judge, store_dir)
+    code = _run_eval(run_id, candidate, judge, store_dir, tools_mode, check_args)
     raise typer.Exit(code=code)
 
 
@@ -228,6 +268,14 @@ def eval_case(
     case_id: str = typer.Argument(..., help="Regression case id."),
     candidate: str = typer.Option(..., "--candidate", help="Run id to check against the case."),
     judge: list[str] = typer.Option(DEFAULT_JUDGES, "--judge", help="Judges to run."),
+    tools_mode: str = typer.Option(
+        "strict",
+        "--tools-mode",
+        help="Tool-call judge mode: strict | unordered | subset | superset.",
+    ),
+    check_args: bool = typer.Option(
+        False, "--check-args", help="Also compare tool call arguments, not just names."
+    ),
     store_dir: Path | None = typer.Option(None, "--store-dir", help="Run store directory."),
     cases_dir: Path | None = typer.Option(None, "--cases-dir", help="Regression cases directory."),
 ) -> None:
@@ -237,7 +285,7 @@ def eval_case(
     except FileNotFoundError as exc:
         raise typer.BadParameter(str(exc))
     cand = load_run(candidate, store_dir)
-    diff = check_case(case, cand, judges=_build_judges(judge))
+    diff = check_case(case, cand, judges=_build_judges(judge, tools_mode, check_args))
     terminal_report(diff, console)
     raise typer.Exit(code=1 if diff.is_regression else 0)
 
@@ -349,6 +397,14 @@ def report(
     run_id: str = typer.Argument(..., help="Baseline run id."),
     candidate: str = typer.Option(..., "--candidate", help="Replayed run id to compare."),
     judge: list[str] = typer.Option(DEFAULT_JUDGES, "--judge", help="Judges to run."),
+    tools_mode: str = typer.Option(
+        "strict",
+        "--tools-mode",
+        help="Tool-call judge mode: strict | unordered | subset | superset.",
+    ),
+    check_args: bool = typer.Option(
+        False, "--check-args", help="Also compare tool call arguments, not just names."
+    ),
     format: str = typer.Option("terminal", "--format", help="terminal | json | junit | html"),
     output: Path | None = typer.Option(None, "--output", "-o", help="Write report to file."),
     store_dir: Path | None = typer.Option(None, "--store-dir", help="Run store directory."),
@@ -356,7 +412,7 @@ def report(
     """Render an eval report in the requested format."""
     baseline = load_run(run_id, store_dir)
     cand = load_run(candidate, store_dir)
-    diff = diff_trajectories(baseline, cand, judges=_build_judges(judge))
+    diff = diff_trajectories(baseline, cand, judges=_build_judges(judge, tools_mode, check_args))
 
     fmt = format.lower()
     if fmt == "terminal":

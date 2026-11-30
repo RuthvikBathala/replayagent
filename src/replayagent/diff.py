@@ -40,8 +40,19 @@ class TrajectoryDiff(BaseModel):
 
     @property
     def is_regression(self) -> bool:
-        """A regression = any judge failed, or the tool-call sequence changed."""
-        return (not self.all_passed) or bool(self.added_tool_calls or self.removed_tool_calls)
+        """A regression = any judge failed, or the tool-call sequence changed.
+
+        The tool-call-sequence rule is a backstop for runs with no
+        tool-call judge (e.g. ``--judge exact`` only). When a tool-call
+        judge ran and passed, its verdict owns the tool sequence: a
+        ``subset`` judge that passed has already approved the dropped
+        call, so the structural check must not overrule it.
+        """
+        if not self.all_passed:
+            return True
+        if any(j.judge == "tool_calls" for j in self.judge_results):
+            return False
+        return bool(self.added_tool_calls or self.removed_tool_calls)
 
 
 def _payloads_equal(a: Step, b: Step) -> bool:

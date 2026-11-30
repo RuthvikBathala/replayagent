@@ -56,6 +56,26 @@ def test_judges_run_and_gate_regression():
     assert d.is_regression
 
 
+def test_tools_judge_mode_governs_tool_sequence():
+    # A subset judge that passes has approved the dropped call: the
+    # structural tool-sequence check must not overrule it.
+    d = diff_trajectories(
+        make_trajectory(tools=("a", "b")),
+        make_trajectory(run_id="b", tools=("a",)),
+        judges=[ToolCallJudge(mode="subset")],
+    )
+    assert d.judge_results[0].passed
+    assert not d.is_regression
+    # ...but with no tool-call judge at all (exact only), the dropped
+    # call is still a regression via the structural backstop.
+    d = diff_trajectories(
+        make_trajectory(tools=("a", "b")),
+        make_trajectory(run_id="b", tools=("a",)),
+        judges=[ExactMatchJudge()],
+    )
+    assert d.is_regression
+
+
 def test_no_judges_no_regression_when_identical():
     d = diff_trajectories(make_trajectory(), make_trajectory(run_id="b"), judges=[])
     assert d.all_passed  # vacuous

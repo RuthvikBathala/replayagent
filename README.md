@@ -154,6 +154,19 @@ judge = get_judge("similarity", threshold=0.8)
 judge = get_judge("tools", mode="superset", check_arguments=True)
 ```
 
+The same two knobs are flags on `eval`, `replay`, `eval-case`, and `report`:
+
+```bash
+# A refactor that drops a now-redundant call is not a regression:
+replayagent eval $BASELINE --candidate $CANDIDATE --judge tools --tools-mode subset
+# The right tool with the wrong arguments is a regression:
+replayagent eval $BASELINE --candidate $CANDIDATE --judge tools --check-args
+```
+
+`--tools-mode` is `strict` (default), `unordered`, `subset`, or `superset`. The mode governs
+the verdict: when the tools judge passes, its mode decides whether an added or dropped call
+counts as a regression — with no tools judge selected, any tool-call change still fails.
+
 ## Architecture
 
 ```

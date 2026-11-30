@@ -156,3 +156,117 @@ def test_recorded_run_loadable(workdir: Path):
     run_id = _record_demo(workdir)
     traj = load_run(run_id, workdir / ".replayagent" / "runs")
     assert traj.final_answer() is not None
+
+
+_TWO_TOOLS_AGENT = """def run(input_data, recorder):
+    q = str(input_data.get("query", ""))
+    recorder.tool_call(name="search", arguments={"q": q})
+    recorder.tool_result(name="search", result={"hits": []})
+    recorder.tool_call(name="fetch", arguments={"url": "https://example.com"})
+    recorder.tool_result(name="fetch", result={"ok": True})
+    recorder.final_answer("same answer")
+"""
+
+_ONE_TOOL_AGENT = """def run(input_data, recorder):
+    q = str(input_data.get("query", ""))
+    recorder.tool_call(name="search", arguments={"q": q})
+    recorder.tool_result(name="search", result={"hits": []})
+    recorder.final_answer("same answer")
+"""
+
+_OTHER_ARGS_AGENT = """def run(input_data, recorder):
+    recorder.tool_call(name="search", arguments={"q": "different"})
+    recorder.tool_result(name="search", result={"hits": []})
+    recorder.final_answer("same answer")
+"""
+
+
+def _replay_with_agent(
+    workdir: Path, base: str, module: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> str:
+    monkeypatch.syspath_prepend(str(tmp_path))
+    result = runner.invoke(
+        app,
+        ["replay", base, "--agent", f"{module}:run", "--judge", "tools", *_store_args(workdir)],
+    )
+    line = next(x for x in result.output.splitlines() if "Replayed run" in x)
+    return line.split()[2]
+
+
+def test_eval_tools_mode_subset(workdir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    (tmp_path / "agent_two.py").write_text(_TWO_TOOLS_AGENT)
+    (tmp_path / "agent_one.py").write_text(_ONE_TOOL_AGENT)
+    base = _record_demo(workdir)
+    two = _replay_with_agent(workdir, base, "agent_two", tmp_path, monkeypatch)
+    one = _replay_with_agent(workdir, base, "agent_one", tmp_path, monkeypatch)
+    # strict (default): the candidate dropped the fetch call -> regression
+    result = runner.invoke(
+        app, ["eval", two, "--candidate", one, "--judge", "tools", *_store_args(workdir)]
+    )
+    assert result.exit_code == 1, result.output
+    # subset: the candidate only called tools the baseline called -> pass
+    result = runner.invoke(
+        app,
+        [
+            "eval",
+            two,
+            "--candidate",
+            one,
+            "--judge",
+            "tools",
+            "--tools-mode",
+            "subset",
+            *_store_args(workdir),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+
+
+def test_eval_check_args(workdir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    (tmp_path / "agent_one.py").write_text(_ONE_TOOL_AGENT)
+    (tmp_path / "agent_other.py").write_text(_OTHER_ARGS_AGENT)
+    base = _record_demo(workdir)
+    one = _replay_with_agent(workdir, base, "agent_one", tmp_path, monkeypatch)
+    other = _replay_with_agent(workdir, base, "agent_other", tmp_path, monkeypatch)
+    # Same tool name, so the default name-only comparison passes...
+    result = runner.invoke(
+        app, ["eval", one, "--candidate", other, "--judge", "tools", *_store_args(workdir)]
+    )
+    assert result.exit_code == 0, result.output
+    # ...but comparing arguments catches the different query.
+    result = runner.invoke(
+        app,
+        [
+            "eval",
+            one,
+            "--candidate",
+            other,
+            "--judge",
+            "tools",
+            "--check-args",
+            *_store_args(workdir),
+        ],
+    )
+    assert result.exit_code == 1, result.output
+
+
+def test_eval_invalid_tools_mode(workdir: Path):
+    base = _record_demo(workdir)
+    result = runner.invoke(app, ["replay", base, *_store_args(workdir)])
+    cand = next(x for x in result.output.splitlines() if "Replayed run" in x).split()[2]
+    result = runner.invoke(
+        app,
+        [
+            "eval",
+            base,
+            "--candidate",
+            cand,
+            "--judge",
+            "tools",
+            "--tools-mode",
+            "bogus",
+            *_store_args(workdir),
+        ],
+    )
+    assert result.exit_code != 0
+    assert "tools-mode" in result.output
