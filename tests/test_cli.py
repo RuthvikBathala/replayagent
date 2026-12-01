@@ -1,5 +1,6 @@
 """Tests for the typer CLI — all offline, using isolated store dirs."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,20 @@ from replayagent.cli import app
 from replayagent.recorder import load_run
 
 runner = CliRunner()
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _plain(text: str) -> str:
+    """Strip ANSI escapes from CLI output.
+
+    On GitHub Actions Typer's rich error panel forces color, and its
+    option highlighter splits ``--tools-mode`` into styled spans
+    (``-`` / ``-tools`` / ``-mode``) with escape codes in between, so the
+    literal string never appears in the raw output. Strip the escapes
+    before asserting on message text.
+    """
+    return _ANSI_RE.sub("", text)
 
 
 @pytest.fixture()
@@ -269,4 +284,4 @@ def test_eval_invalid_tools_mode(workdir: Path):
         ],
     )
     assert result.exit_code != 0
-    assert "tools-mode" in result.output
+    assert "tools-mode" in _plain(result.output)
