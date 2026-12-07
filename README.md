@@ -144,7 +144,8 @@ changed — wire it into CI:
 | `contains` | Final answer contains a string or regex |
 | `similarity` | Offline token-overlap similarity ≥ threshold (no API needed) |
 | `tools` | Tool calls match in `strict` (default, in order), `unordered`, `subset` (no extras), or `superset` (at least the baseline) mode; optionally checks call arguments too |
-| `llm` | LLM-as-judge via OpenAI/Anthropic (only runs with API keys set) |
+| `llm` | LLM-as-judge via OpenAI/Anthropic on the final answers only (only runs with API keys set) |
+| `llm-trajectory` | LLM-as-judge over the whole trajectory — every tool call with its arguments and results — so a candidate that reaches the right answer by the wrong path (missing, extra, or wrong-argument calls) still fails |
 
 ```python
 from replayagent.judges import get_judge

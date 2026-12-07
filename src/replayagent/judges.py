@@ -230,8 +230,9 @@ class LLMJudge(Judge):
         self.provider = provider
         self.model = model or ("gpt-4o-mini" if provider == "openai" else "claude-3-5-haiku-latest")
 
-    def _verdict(self, baseline: Trajectory, candidate: Trajectory) -> tuple[bool, float, str]:
-        prompt = (
+    def _prompt(self, baseline: Trajectory, candidate: Trajectory) -> str:
+        """Build the judge prompt: final answers only."""
+        return (
             "You are evaluating an AI agent run against a baseline.\n\n"
             f"Criteria: {self.criteria}\n\n"
             f"Task input: {baseline.input}\n\n"
@@ -240,6 +241,9 @@ class LLMJudge(Judge):
             "Reply with exactly one line in the format: PASS|score|reason or "
             "FAIL|score|reason, where score is a float between 0 and 1."
         )
+
+    def _verdict(self, baseline: Trajectory, candidate: Trajectory) -> tuple[bool, float, str]:
+        prompt = self._prompt(baseline, candidate)
         if self.provider == "openai":
             import openai  # lazy import: optional dependency
 
@@ -286,19 +290,90 @@ class LLMJudge(Judge):
         return self._result(passed, score, reason, model=self.model, provider=self.provider)
 
 
+class TrajectoryLLMJudge(LLMJudge):
+    """LLM-as-judge over the whole trajectory, not just the final answer.
+
+    The plain :class:`LLMJudge` only compares final answers, so a
+    candidate that reaches the right answer by the wrong path — a
+    missing required tool call, an extra call with side effects, a
+    call with wrong arguments — still passes. This judge shows the
+    model both runs step by step (every tool call with its arguments
+    and result, plus the final answer) and asks whether the
+    candidate's *path* is as good as the baseline's. That catches the
+    silent regressions a final-answer check misses: same answer, worse
+    behaviour.
+    """
+
+    name = "llm_trajectory"
+
+    def __init__(
+        self,
+        criteria: str = (
+            "Is the candidate's trajectory as good as the baseline's — same "
+            "outcome, no missing required tool calls, no extra, harmful, or "
+            "redundant calls, and no call with wrong arguments?"
+        ),
+        provider: str = "openai",
+        model: str | None = None,
+    ) -> None:
+        super().__init__(criteria=criteria, provider=provider, model=model)
+
+    @staticmethod
+    def _render(traj: Trajectory, limit: int = 400) -> str:
+        """Render a trajectory as numbered steps, truncating long payloads."""
+        lines: list[str] = []
+        for i, step in enumerate(traj.steps, start=1):
+            payload = step.payload
+            if step.type.value == "tool_call":
+                args = json.dumps(payload.get("arguments") or {}, sort_keys=True, default=str)
+                text = f"tool_call {payload.get('name')}: {args}"
+            elif step.type.value == "tool_result":
+                result = json.dumps(
+                    payload.get("result") or payload.get("text") or "", default=str
+                )
+                text = f"tool_result {payload.get('name')}: {result}"
+            elif step.type.value == "final_answer":
+                text = f"final_answer: {payload.get('text')}"
+            elif step.type.value == "llm_call":
+                text = f"llm_call: {payload.get('response')}"
+            else:
+                text = f"{step.type.value}: {json.dumps(payload, default=str)}"
+            if len(text) > limit:
+                text = text[:limit] + "… (truncated)"
+            lines.append(f"{i}. {text}")
+        return "\n".join(lines) if lines else "(no steps recorded)"
+
+    def _prompt(self, baseline: Trajectory, candidate: Trajectory) -> str:
+        return (
+            "You are evaluating an AI agent run against a baseline. "
+            "Compare the full trajectories below — every step the agent "
+            "took — not just the final answers.\n\n"
+            f"Criteria: {self.criteria}\n\n"
+            f"Task input: {baseline.input}\n\n"
+            "Baseline trajectory:\n"
+            f"{self._render(baseline)}\n\n"
+            "Candidate trajectory:\n"
+            f"{self._render(candidate)}\n\n"
+            "Reply with exactly one line in the format: PASS|score|reason or "
+            "FAIL|score|reason, where score is a float between 0 and 1."
+        )
+
+
 JUDGES: dict[str, type[Judge]] = {
     "exact": ExactMatchJudge,
     "contains": ContainsJudge,
     "similarity": SemanticSimilarityJudge,
     "tools": ToolCallJudge,
     "llm": LLMJudge,
+    "llm-trajectory": TrajectoryLLMJudge,
 }
 
 
 def get_judge(name: str, **kwargs: Any) -> Judge:
     """Instantiate a judge by short name.
 
-    One of: ``exact``, ``contains``, ``similarity``, ``tools``, ``llm``.
+    One of: ``exact``, ``contains``, ``similarity``, ``tools``, ``llm``,
+    ``llm-trajectory``.
     """
     try:
         cls = JUDGES[name]

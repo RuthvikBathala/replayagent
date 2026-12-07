@@ -8,6 +8,7 @@ from replayagent.judges import (
     LLMJudge,
     SemanticSimilarityJudge,
     ToolCallJudge,
+    TrajectoryLLMJudge,
     get_judge,
 )
 from replayagent.trajectory import Trajectory
@@ -217,3 +218,86 @@ def test_llm_judge_no_key_raises(monkeypatch: pytest.MonkeyPatch):
 def test_llm_judge_bad_provider():
     with pytest.raises(ValueError):
         LLMJudge(provider="cohere")
+
+
+def _fake_openai_verdict_capture(line: str, seen: list):
+    """Fake openai module that records the prompt sent to the model."""
+
+    class _Msg:
+        content = line
+
+    class _Choice:
+        message = _Msg()
+
+    class _Resp:
+        choices = [_Choice()]
+
+    class _Completions:
+        def create(self, **kwargs):
+            seen.append(kwargs.get("messages", []))
+            return _Resp()
+
+    class _Chat:
+        completions = _Completions()
+
+    class _Client:
+        chat = _Chat()
+
+    import types
+
+    mod = types.ModuleType("openai")
+    mod.OpenAI = lambda: _Client()
+    return mod
+
+
+def test_llm_trajectory_judge_mocked_pass(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setitem(
+        __import__("sys").modules, "openai", _fake_openai_verdict("PASS|0.9|same path, same answer")
+    )
+    r = TrajectoryLLMJudge().evaluate(make_trajectory(), make_trajectory(run_id="b"))
+    assert r.passed and r.score == pytest.approx(0.9)
+    assert r.judge == "llm_trajectory"
+
+
+def test_llm_trajectory_judge_mocked_fail(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "openai",
+        _fake_openai_verdict("FAIL|0.3|candidate called an extra destructive tool"),
+    )
+    r = TrajectoryLLMJudge().evaluate(
+        make_trajectory(),
+        make_trajectory(run_id="b", tools=("reset_password", "delete_account")),
+    )
+    assert not r.passed and r.score == pytest.approx(0.3)
+
+
+def test_llm_trajectory_prompt_shows_both_paths(monkeypatch: pytest.MonkeyPatch):
+    """The prompt must contain both trajectories' tool calls, not just answers."""
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    seen: list = []
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "openai",
+        _fake_openai_verdict_capture("PASS|1.0|equivalent", seen),
+    )
+    TrajectoryLLMJudge().evaluate(
+        make_trajectory(),
+        make_trajectory(run_id="b", tools=("reset_password", "delete_account")),
+    )
+    prompt = seen[0][0]["content"]
+    assert "reset_password" in prompt
+    assert "delete_account" in prompt  # the candidate's extra call is visible
+    assert "trajectories" in prompt.lower()
+
+
+def test_llm_trajectory_no_key_raises(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="OPENAI_API_KEY"):
+        TrajectoryLLMJudge().evaluate(make_trajectory(), make_trajectory(run_id="b"))
+
+
+def test_get_judge_llm_trajectory():
+    assert isinstance(get_judge("llm-trajectory"), TrajectoryLLMJudge)
