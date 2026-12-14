@@ -21,6 +21,7 @@ from replayagent.ingest import (
     save_ingested,
 )
 from replayagent.judges import Judge, ToolCallJudge, get_judge
+from replayagent.promptfoo_import import PromptfooImportError, import_promptfoo_config
 from replayagent.recorder import DEFAULT_STORE_DIR, Recorder, list_runs, load_run
 from replayagent.recorder import record as new_recording
 from replayagent.replay import AgentFn
@@ -263,11 +264,62 @@ def cases_cmd(
         )
 
 
+@app.command(name="import-promptfoo")
+def import_promptfoo_cmd(
+    config: Path = typer.Argument(..., help="Promptfoo config YAML/JSON to import."),
+    agent_name: str = typer.Option(
+        "promptfoo-import", "--agent-name", help="Agent name label for imported cases."
+    ),
+    overwrite: bool = typer.Option(
+        False, "--overwrite", help="Refresh cases that were already imported."
+    ),
+    cases_dir: Path | None = typer.Option(None, "--cases-dir", help="Regression cases directory."),
+) -> None:
+    """Import a Promptfoo suite's tests as regression cases.
+
+    Deterministic assertions (equals/contains/regex/...) become enforced
+    case assertions; llm-rubric and other unenforceable assertions are
+    reported, never silently dropped. Re-importing is idempotent.
+    """
+    try:
+        result = import_promptfoo_config(
+            config, cases_dir=cases_dir, agent_name=agent_name, overwrite=overwrite
+        )
+    except PromptfooImportError as exc:
+        raise typer.BadParameter(str(exc))
+    for case in result.imported:
+        console.print(
+            f"[green]Imported[/green] [bold]{case.case_id}[/bold] ({case.name}) "
+            f"with {len(case.assertions)} assertion(s)"
+        )
+    for case in result.existing:
+        console.print(f"[dim]Already imported[/dim] [bold]{case.case_id}[/bold] ({case.name})")
+    for skipped in result.skipped_assertions:
+        console.print(
+            f"[yellow]Skipped assertion[/yellow] {skipped.type!r} in {skipped.test_name!r}: "
+            f"{skipped.reason}"
+        )
+    for skipped_test in result.skipped_tests:
+        console.print(
+            f"[yellow]Skipped test[/yellow] {skipped_test.test_name!r}: {skipped_test.reason}"
+        )
+    console.print(
+        f"[bold]{len(result.imported)} imported[/bold], {len(result.existing)} already present, "
+        f"{len(result.skipped_tests)} test(s) skipped, "
+        f"{len(result.skipped_assertions)} assertion(s) skipped."
+    )
+
+
 @app.command(name="eval-case")
 def eval_case(
     case_id: str = typer.Argument(..., help="Regression case id."),
     candidate: str = typer.Option(..., "--candidate", help="Run id to check against the case."),
-    judge: list[str] = typer.Option(DEFAULT_JUDGES, "--judge", help="Judges to run."),
+    judge: list[str] | None = typer.Option(
+        None,
+        "--judge",
+        help="Judges to run. Defaults to exact+tools, or the case's own "
+        "assertions for assertion-only (e.g. imported Promptfoo) cases.",
+    ),
     tools_mode: str = typer.Option(
         "strict",
         "--tools-mode",
@@ -285,7 +337,8 @@ def eval_case(
     except FileNotFoundError as exc:
         raise typer.BadParameter(str(exc))
     cand = load_run(candidate, store_dir)
-    diff = check_case(case, cand, judges=_build_judges(judge, tools_mode, check_args))
+    judges = _build_judges(judge, tools_mode, check_args) if judge else None
+    diff = check_case(case, cand, judges=judges)
     terminal_report(diff, console)
     raise typer.Exit(code=1 if diff.is_regression else 0)
 
@@ -362,9 +415,7 @@ def drafts_cmd(
         console.print("[dim]No draft cases yet. Try `replayagent draft-cases <traces.json>`.[/dim]")
         return
     for d in drafts:
-        console.print(
-            f"[bold]{d.case_id}[/bold]  {d.name}  [dim]from run {d.source_run_id}[/dim]"
-        )
+        console.print(f"[bold]{d.case_id}[/bold]  {d.name}  [dim]from run {d.source_run_id}[/dim]")
 
 
 @app.command(name="promote-draft")

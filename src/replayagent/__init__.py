@@ -1,6 +1,7 @@
 """replayagent — record, replay, and regression-test AI agent trajectories."""
 
 from replayagent.cases import (
+    CaseAssertion,
     RegressionCase,
     check_case,
     list_cases,
@@ -35,6 +36,12 @@ from replayagent.judges import (
     LLMJudge,
     SemanticSimilarityJudge,
     ToolCallJudge,
+    TrajectoryLLMJudge,
+)
+from replayagent.promptfoo_import import (
+    PromptfooImportError,
+    PromptfooImportResult,
+    import_promptfoo_config,
 )
 from replayagent.recorder import Recorder, list_runs, load_run, record, record_step, save_trajectory
 from replayagent.replay import replay
@@ -50,12 +57,16 @@ __all__ = [
     "Judge",
     "JudgeResult",
     "LLMJudge",
+    "CaseAssertion",
+    "PromptfooImportError",
+    "PromptfooImportResult",
     "Recorder",
     "RegressionCase",
     "SemanticSimilarityJudge",
     "Step",
     "StepType",
     "ToolCallJudge",
+    "TrajectoryLLMJudge",
     "Trajectory",
     "TrajectoryDiff",
     "check_case",
@@ -64,6 +75,7 @@ __all__ = [
     "detect_failure",
     "detect_failures",
     "diff_trajectories",
+    "import_promptfoo_config",
     "draft_case_for_cluster",
     "draft_cases",
     "list_cases",

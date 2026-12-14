@@ -9,6 +9,7 @@ so every future replay is checked against it and the fix has to stay fixed.
 
 from __future__ import annotations
 
+import json
 import re
 import uuid
 from datetime import datetime, timezone
@@ -25,6 +26,104 @@ from replayagent.trajectory import Step, StepType, Trajectory
 DEFAULT_CASES_DIR = Path(".replayagent") / "cases"
 
 
+class CaseAssertion(BaseModel):
+    """One deterministic check on a candidate's final answer.
+
+    The assertion vocabulary follows Promptfoo's (``equals``,
+    ``contains``, ``regex``, ``llm-rubric``, ...), so a Promptfoo suite
+    can be imported without flattening a ``contains`` check into an
+    exact-match expectation it never was. Only the deterministic types
+    in :data:`SUPPORTED_ASSERTION_TYPES` are enforced here; anything
+    else fails loudly rather than passing silently.
+    """
+
+    type: str
+    value: str | list[str] | None = None
+    threshold: float | None = None
+
+    def check(self, candidate_answer: str | None) -> JudgeResult:
+        """Evaluate this assertion against a candidate final answer."""
+        if candidate_answer is None:
+            return self._result(False, "candidate has no final answer")
+        text = candidate_answer
+        values = [self.value] if isinstance(self.value, str) else list(self.value or [])
+        kind = self.type
+        if kind == "equals":
+            passed = bool(values) and text.strip() == values[0].strip()
+        elif kind == "contains":
+            passed = bool(values) and values[0] in text
+        elif kind == "icontains":
+            passed = bool(values) and values[0].lower() in text.lower()
+        elif kind == "not-contains":
+            passed = bool(values) and values[0] not in text
+        elif kind == "not-icontains":
+            passed = bool(values) and values[0].lower() not in text.lower()
+        elif kind == "contains-all":
+            passed = bool(values) and all(v in text for v in values)
+        elif kind == "contains-any":
+            passed = bool(values) and any(v in text for v in values)
+        elif kind == "icontains-all":
+            passed = bool(values) and all(v.lower() in text.lower() for v in values)
+        elif kind == "icontains-any":
+            passed = bool(values) and any(v.lower() in text.lower() for v in values)
+        elif kind == "starts-with":
+            passed = bool(values) and text.startswith(values[0])
+        elif kind in ("regex", "not-regex"):
+            if not values:
+                passed = False
+            else:
+                try:
+                    matched = re.search(values[0], text) is not None
+                except re.error as exc:
+                    return self._result(False, f"invalid regex {values[0]!r}: {exc}")
+                passed = matched if kind == "regex" else not matched
+        elif kind == "is-json":
+            try:
+                json.loads(text)
+                passed = True
+            except (ValueError, TypeError):
+                passed = False
+        else:
+            return self._result(
+                False,
+                f"unsupported assertion type {kind!r} — not enforced, so not passed",
+            )
+        return self._result(
+            passed,
+            f"assertion {kind} {'passed' if passed else 'failed'}"
+            + (f" (expected {self.value!r})" if not passed and self.value is not None else ""),
+        )
+
+    def _result(self, passed: bool, reason: str) -> JudgeResult:
+        return JudgeResult(
+            judge=f"assertion:{self.type}",
+            passed=passed,
+            score=1.0 if passed else 0.0,
+            reason=reason,
+            details={"type": self.type, "value": self.value},
+        )
+
+
+#: Assertion types CaseAssertion enforces deterministically (no LLM).
+SUPPORTED_ASSERTION_TYPES = frozenset(
+    {
+        "equals",
+        "contains",
+        "icontains",
+        "not-contains",
+        "not-icontains",
+        "contains-all",
+        "contains-any",
+        "icontains-all",
+        "icontains-any",
+        "starts-with",
+        "regex",
+        "not-regex",
+        "is-json",
+    }
+)
+
+
 class RegressionCase(BaseModel):
     """A promoted run: its input plus the behaviour future runs must match."""
 
@@ -37,6 +136,13 @@ class RegressionCase(BaseModel):
     reason: str = ""
     expected_final_answer: str | None = None
     expected_tool_calls: list[str] = Field(default_factory=list)
+    # Deterministic final-answer assertions (e.g. imported from a
+    # Promptfoo suite), enforced by check_case in addition to judges.
+    assertions: list[CaseAssertion] = Field(default_factory=list)
+    # False when the case carries no tool-call expectation at all
+    # (e.g. an imported Promptfoo test, which only asserts on the
+    # output): a candidate calling tools is then not a regression.
+    check_tool_calls: bool = True
     baseline: Trajectory
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -112,9 +218,7 @@ def promote_trajectory(
             expected_final_answer if expected_final_answer is not None else traj.final_answer()
         ),
         expected_tool_calls=(
-            list(expected_tool_calls)
-            if expected_tool_calls is not None
-            else traj.tool_call_names()
+            list(expected_tool_calls) if expected_tool_calls is not None else traj.tool_call_names()
         ),
         baseline=traj,
     )
@@ -181,10 +285,36 @@ def check_case(
     """Check a candidate trajectory against a case's expected behaviour.
 
     Defaults to exact final-answer + strict tool-call judges, matching the
-    default ``replayagent eval`` judges.
+    default ``replayagent eval`` judges — except for an assertion-only
+    case (imported assertions, no expected answer, no tool expectation),
+    where the assertions are the whole check: forcing exact-match there
+    would fail a candidate that satisfies a ``contains`` assertion with
+    a longer answer, which is not what the case ever required.
     """
-    judges = judges if judges is not None else [ExactMatchJudge(), ToolCallJudge()]
+    if judges is None:
+        assertion_only = (
+            bool(case.assertions)
+            and case.expected_final_answer is None
+            and not case.expected_tool_calls
+        )
+        judges = [] if assertion_only else [ExactMatchJudge(), ToolCallJudge()]
     diff = diff_trajectories(case.expected_trajectory(), candidate, judges=judges)
+    for assertion in case.assertions:
+        diff.judge_results.append(assertion.check(candidate.final_answer()))
+    if not case.check_tool_calls and not any(j.judge == "tool_calls" for j in diff.judge_results):
+        # No tool-call expectation: say so in the report and let this
+        # verdict own the tool sequence, so the diff's added/removed
+        # backstop does not fail a candidate for calling tools the
+        # case never forbade.
+        diff.judge_results.append(
+            JudgeResult(
+                judge="tool_calls",
+                passed=True,
+                score=1.0,
+                reason="no tool-call expectation on this case — tool calls not checked",
+                details={"actual": candidate.tool_call_names()},
+            )
+        )
     if case.expected_tool_calls:
         # The case's expected tool sequence is authoritative: it may have
         # been corrected by a reviewer and differ from the source run's.

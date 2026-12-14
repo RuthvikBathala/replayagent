@@ -73,6 +73,7 @@ replayagent clusters traces.json                    # cluster the failures in an
 replayagent draft-cases traces.json                 # auto-draft a case per failure cluster
 replayagent drafts                                  # list drafts awaiting review
 replayagent promote-draft <draft-id>                # promote a reviewed draft into a case
+replayagent import-promptfoo promptfooconfig.yaml   # import a Promptfoo suite as cases
 ```
 
 ### Regression cases: turn production failures into tests
@@ -102,6 +103,39 @@ Cases are plain JSON under `.replayagent/cases/`. Expectations default to the
 run itself; `--expected-answer` / `expected_tool_calls` override them when a
 reviewer knows the right behaviour. The original run is kept untouched inside
 the case for provenance.
+
+### Importing a Promptfoo suite
+
+OpenAI shut down its hosted Evals product on 2026-11-30 and points migrants at
+Promptfoo, so plenty of suites now live in `promptfooconfig.yaml`. Import one
+and each test becomes a regression case — `vars` become the case input and the
+deterministic assertions (`equals`, `contains`, `icontains`, `regex`,
+`contains-all`, `is-json`, ...) become case assertions that `eval-case`
+enforces with their original meaning (a `contains` check stays a contains
+check; it is not flattened into exact match). `defaultTest` vars/assertions
+merge into every test, and `tests: file://tests.yaml` external files resolve
+relative to the config.
+
+Assertions replayagent cannot enforce deterministically (`llm-rubric`,
+`similar`, `javascript`, `python`, ...) are reported at import and recorded in
+the case metadata — never silently dropped. A test with no enforceable
+assertion at all is skipped and reported rather than becoming a case that
+passes any candidate. Import is idempotent: re-importing the same config
+reports cases as already present instead of duplicating them (`--overwrite`
+refreshes them). CSV/XLSX test files and Python test generators are rejected;
+the importer never executes code from an imported config.
+
+```bash
+replayagent import-promptfoo promptfooconfig.yaml
+replayagent cases                                  # imported cases listed here
+replayagent eval-case <case-id> --candidate <run-id>  # assertions are the check
+```
+
+```python
+from replayagent import import_promptfoo_config
+result = import_promptfoo_config("promptfooconfig.yaml")
+print(len(result.imported), result.skipped_tests, result.skipped_assertions)
+```
 
 ### From production traces to cases (ingest → cluster → draft → promote)
 
@@ -177,6 +211,7 @@ src/replayagent/
 ├── replay.py       # Re-execute an agent fn against recorded inputs
 ├── judges.py       # Pluggable judges: exact, contains, similarity, tools, llm
 ├── cases.py        # Regression cases: promote a run into a reusable test case
+├── promptfoo_import.py # Import a Promptfoo suite as regression cases
 ├── ingest.py       # Production traces: ingest -> cluster failures -> draft cases
 ├── diff.py         # Step-by-step diff + regression verdict
 ├── reporters.py    # terminal (rich) | JSON | JUnit XML | static HTML
