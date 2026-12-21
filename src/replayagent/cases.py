@@ -19,7 +19,14 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from replayagent.diff import TrajectoryDiff, diff_trajectories
-from replayagent.judges import ExactMatchJudge, Judge, JudgeResult, ToolCallJudge
+from replayagent.judges import (
+    ExactMatchJudge,
+    Judge,
+    JudgeResult,
+    LLMJudge,
+    ToolCallJudge,
+    llm_judge_from_env,
+)
 from replayagent.recorder import load_run
 from replayagent.trajectory import Step, StepType, Trajectory
 
@@ -27,24 +34,43 @@ DEFAULT_CASES_DIR = Path(".replayagent") / "cases"
 
 
 class CaseAssertion(BaseModel):
-    """One deterministic check on a candidate's final answer.
+    """One check on a candidate's final answer.
 
     The assertion vocabulary follows Promptfoo's (``equals``,
     ``contains``, ``regex``, ``llm-rubric``, ...), so a Promptfoo suite
     can be imported without flattening a ``contains`` check into an
-    exact-match expectation it never was. Only the deterministic types
-    in :data:`SUPPORTED_ASSERTION_TYPES` are enforced here; anything
-    else fails loudly rather than passing silently.
+    exact-match expectation it never was. The deterministic types in
+    :data:`SUPPORTED_ASSERTION_TYPES` are enforced directly;
+    ``llm-rubric`` is enforced through an :class:`LLMJudge` grading
+    the answer against the rubric text in ``value`` (``threshold``,
+    when set, is the minimum judge score). Anything else — and a
+    rubric that cannot be graded, e.g. because no LLM API key is
+    configured — fails loudly rather than passing silently.
     """
 
     type: str
     value: str | list[str] | None = None
     threshold: float | None = None
 
-    def check(self, candidate_answer: str | None) -> JudgeResult:
-        """Evaluate this assertion against a candidate final answer."""
+    def check(
+        self,
+        candidate_answer: str | None,
+        *,
+        rubric_judge: LLMJudge | None = None,
+        task_input: dict[str, Any] | None = None,
+    ) -> JudgeResult:
+        """Evaluate this assertion against a candidate final answer.
+
+        ``rubric_judge`` supplies the provider/model for an
+        ``llm-rubric`` assertion (its own criteria are replaced by
+        this assertion's rubric); without one, the provider is picked
+        from ``OPENAI_API_KEY`` / ``ANTHROPIC_API_KEY`` in the
+        environment. Deterministic assertions ignore both arguments.
+        """
         if candidate_answer is None:
             return self._result(False, "candidate has no final answer")
+        if self.type == "llm-rubric":
+            return self._check_rubric(candidate_answer, rubric_judge, task_input)
         text = candidate_answer
         values = [self.value] if isinstance(self.value, str) else list(self.value or [])
         kind = self.type
@@ -94,13 +120,44 @@ class CaseAssertion(BaseModel):
             + (f" (expected {self.value!r})" if not passed and self.value is not None else ""),
         )
 
+    def _check_rubric(
+        self,
+        candidate_answer: str,
+        rubric_judge: LLMJudge | None,
+        task_input: dict[str, Any] | None,
+    ) -> JudgeResult:
+        rubric = "\n".join(self.value) if isinstance(self.value, list) else (self.value or "")
+        if not rubric.strip():
+            return self._result(
+                False, "llm-rubric assertion has no rubric text — not enforced, so not passed"
+            )
+        judge = rubric_judge or llm_judge_from_env(criteria=rubric)
+        try:
+            verdict = judge.evaluate_rubric(
+                rubric, candidate_answer, task_input=task_input, threshold=self.threshold
+            )
+        except Exception as exc:  # missing key, provider error, bad verdict: fail closed
+            return self._result(
+                False,
+                f"llm-rubric assertion could not be evaluated: {exc} "
+                "Set OPENAI_API_KEY, or ANTHROPIC_API_KEY (with the anthropic "
+                "provider), to grade rubric assertions.",
+            )
+        return JudgeResult(
+            judge=f"assertion:{self.type}",
+            passed=verdict.passed,
+            score=verdict.score,
+            reason=verdict.reason,
+            details={"type": self.type, "value": self.value, **verdict.details},
+        )
+
     def _result(self, passed: bool, reason: str) -> JudgeResult:
         return JudgeResult(
             judge=f"assertion:{self.type}",
             passed=passed,
             score=1.0 if passed else 0.0,
             reason=reason,
-            details={"type": self.type, "value": self.value},
+            details={"type": self.type, "value": self.value, "threshold": self.threshold},
         )
 
 
@@ -123,6 +180,12 @@ SUPPORTED_ASSERTION_TYPES = frozenset(
     }
 )
 
+#: Assertion types enforced through an LLM judge instead of deterministically.
+LLM_ASSERTION_TYPES = frozenset({"llm-rubric"})
+
+#: Every assertion type check_case enforces (deterministic + LLM-graded).
+ENFORCEABLE_ASSERTION_TYPES = SUPPORTED_ASSERTION_TYPES | LLM_ASSERTION_TYPES
+
 
 class RegressionCase(BaseModel):
     """A promoted run: its input plus the behaviour future runs must match."""
@@ -136,8 +199,9 @@ class RegressionCase(BaseModel):
     reason: str = ""
     expected_final_answer: str | None = None
     expected_tool_calls: list[str] = Field(default_factory=list)
-    # Deterministic final-answer assertions (e.g. imported from a
-    # Promptfoo suite), enforced by check_case in addition to judges.
+    # Final-answer assertions (e.g. imported from a Promptfoo suite,
+    # deterministic or llm-rubric), enforced by check_case in
+    # addition to judges.
     assertions: list[CaseAssertion] = Field(default_factory=list)
     # False when the case carries no tool-call expectation at all
     # (e.g. an imported Promptfoo test, which only asserts on the
@@ -277,10 +341,35 @@ def list_cases(cases_dir: Path | str | None = None) -> list[RegressionCase]:
     return cases
 
 
+def _legacy_rubric_assertions(case: RegressionCase) -> list[CaseAssertion]:
+    """Rubric assertions from cases imported before llm-rubric was enforced.
+
+    Those imports recorded ``llm-rubric`` in
+    ``metadata["promptfoo_skipped_assertions"]`` instead of
+    ``case.assertions``; enforcing them here means old cases gain the
+    check without a re-import. (Their threshold was not recorded, so
+    the judge's PASS/FAIL decides.) Other skipped types stay skipped,
+    as they were reported at import.
+    """
+    existing = {(a.type, str(a.value)) for a in case.assertions}
+    legacy: list[CaseAssertion] = []
+    for entry in case.metadata.get("promptfoo_skipped_assertions") or []:
+        if not isinstance(entry, dict) or entry.get("type") != "llm-rubric":
+            continue
+        value = entry.get("value")
+        if ("llm-rubric", str(value)) in existing:
+            continue
+        legacy.append(
+            CaseAssertion(type="llm-rubric", value=value if isinstance(value, str) else None)
+        )
+    return legacy
+
+
 def check_case(
     case: RegressionCase,
     candidate: Trajectory,
     judges: list[Judge] | None = None,
+    rubric_judge: LLMJudge | None = None,
 ) -> TrajectoryDiff:
     """Check a candidate trajectory against a case's expected behaviour.
 
@@ -290,17 +379,28 @@ def check_case(
     where the assertions are the whole check: forcing exact-match there
     would fail a candidate that satisfies a ``contains`` assertion with
     a longer answer, which is not what the case ever required.
+
+    ``llm-rubric`` assertions are always enforced, whatever ``judges``
+    says: each is graded by ``rubric_judge`` (provider/model only; the
+    rubric text replaces its criteria) or, without one, by a judge
+    built from ``OPENAI_API_KEY`` / ``ANTHROPIC_API_KEY``. With no key
+    available the assertion fails with that reason instead of passing.
     """
+    assertions = [*case.assertions, *_legacy_rubric_assertions(case)]
     if judges is None:
         assertion_only = (
-            bool(case.assertions)
+            bool(assertions)
             and case.expected_final_answer is None
             and not case.expected_tool_calls
         )
         judges = [] if assertion_only else [ExactMatchJudge(), ToolCallJudge()]
     diff = diff_trajectories(case.expected_trajectory(), candidate, judges=judges)
-    for assertion in case.assertions:
-        diff.judge_results.append(assertion.check(candidate.final_answer()))
+    for assertion in assertions:
+        diff.judge_results.append(
+            assertion.check(
+                candidate.final_answer(), rubric_judge=rubric_judge, task_input=case.input
+            )
+        )
     if not case.check_tool_calls and not any(j.judge == "tool_calls" for j in diff.judge_results):
         # No tool-call expectation: say so in the report and let this
         # verdict own the tool sequence, so the diff's added/removed

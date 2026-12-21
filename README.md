@@ -109,26 +109,40 @@ the case for provenance.
 OpenAI shut down its hosted Evals product on 2026-11-30 and points migrants at
 Promptfoo, so plenty of suites now live in `promptfooconfig.yaml`. Import one
 and each test becomes a regression case — `vars` become the case input and the
-deterministic assertions (`equals`, `contains`, `icontains`, `regex`,
-`contains-all`, `is-json`, ...) become case assertions that `eval-case`
-enforces with their original meaning (a `contains` check stays a contains
-check; it is not flattened into exact match). `defaultTest` vars/assertions
-merge into every test, and `tests: file://tests.yaml` external files resolve
-relative to the config.
+assertions become case assertions that `eval-case` enforces with their original
+meaning: deterministic ones (`equals`, `contains`, `icontains`, `regex`,
+`contains-all`, `is-json`, ...) are checked directly (a `contains` check stays
+a contains check; it is not flattened into exact match), and `llm-rubric`
+assertions are graded by the LLM judge against the rubric text — the candidate
+answer must satisfy the rubric, and reach the assertion's `threshold` score
+when one is set. A rubric-only test imports as a case whose check is that
+rubric. `defaultTest` vars/assertions merge into every test, and
+`tests: file://tests.yaml` external files resolve relative to the config.
 
-Assertions replayagent cannot enforce deterministically (`llm-rubric`,
-`similar`, `javascript`, `python`, ...) are reported at import and recorded in
-the case metadata — never silently dropped. A test with no enforceable
-assertion at all is skipped and reported rather than becoming a case that
-passes any candidate. Import is idempotent: re-importing the same config
-reports cases as already present instead of duplicating them (`--overwrite`
-refreshes them). CSV/XLSX test files and Python test generators are rejected;
-the importer never executes code from an imported config.
+Grading a rubric needs an LLM API key at `eval-case` time: set
+`OPENAI_API_KEY`, or `ANTHROPIC_API_KEY` (picked automatically when it is the
+only key set; force a provider/model with `--llm-provider` / `--llm-model`).
+With no key available the rubric assertion fails with that reason instead of
+passing silently. Cases imported before rubric enforcement (rubric recorded
+in `promptfoo_skipped_assertions` metadata) are enforced too, no re-import
+needed — though their threshold was not recorded, so the judge's pass/fail
+decides there.
+
+Assertions replayagent still cannot enforce (`similar`, `javascript`,
+`python`, ...) are reported at import and recorded in the case metadata —
+never silently dropped. A test with no enforceable assertion at all is
+skipped and reported rather than becoming a case that passes any candidate.
+Import is idempotent: re-importing the same config reports cases as already
+present instead of duplicating them (`--overwrite` refreshes them). CSV/XLSX
+test files and Python test generators are rejected; the importer never
+executes code from an imported config.
 
 ```bash
 replayagent import-promptfoo promptfooconfig.yaml
 replayagent cases                                  # imported cases listed here
-replayagent eval-case <case-id> --candidate <run-id>  # assertions are the check
+OPENAI_API_KEY=... replayagent eval-case <case-id> --candidate <run-id>
+# assertions are the check, llm-rubric included; --llm-provider anthropic
+# --llm-model <model> selects who grades the rubric
 ```
 
 ```python

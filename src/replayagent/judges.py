@@ -242,8 +242,13 @@ class LLMJudge(Judge):
             "FAIL|score|reason, where score is a float between 0 and 1."
         )
 
-    def _verdict(self, baseline: Trajectory, candidate: Trajectory) -> tuple[bool, float, str]:
-        prompt = self._prompt(baseline, candidate)
+    def _require_key(self) -> None:
+        key_name = "OPENAI_API_KEY" if self.provider == "openai" else "ANTHROPIC_API_KEY"
+        if not os.environ.get(key_name):
+            raise RuntimeError(f"LLMJudge needs {key_name} in the environment.")
+
+    def _verdict_for_prompt(self, prompt: str) -> tuple[bool, float, str]:
+        self._require_key()
         if self.provider == "openai":
             import openai  # lazy import: optional dependency
 
@@ -278,16 +283,73 @@ class LLMJudge(Judge):
         return parts[0] == "PASS", min(max(score, 0.0), 1.0), parts[2]
 
     def evaluate(self, baseline: Trajectory, candidate: Trajectory) -> JudgeResult:
-        key = (
-            os.environ.get("OPENAI_API_KEY")
-            if self.provider == "openai"
-            else os.environ.get("ANTHROPIC_API_KEY")
-        )
-        if not key:
-            key_name = "OPENAI_API_KEY" if self.provider == "openai" else "ANTHROPIC_API_KEY"
-            raise RuntimeError(f"LLMJudge needs {key_name} in the environment.")
-        passed, score, reason = self._verdict(baseline, candidate)
+        passed, score, reason = self._verdict_for_prompt(self._prompt(baseline, candidate))
         return self._result(passed, score, reason, model=self.model, provider=self.provider)
+
+    def evaluate_rubric(
+        self,
+        rubric: str,
+        candidate_answer: str,
+        *,
+        task_input: Any = None,
+        threshold: float | None = None,
+    ) -> JudgeResult:
+        """Judge one answer against a rubric (Promptfoo ``llm-rubric`` semantics).
+
+        Unlike :meth:`evaluate` there is no baseline answer to match:
+        the candidate's final answer passes when it satisfies the
+        rubric text. When ``threshold`` is given the judge's score
+        must also reach it — a PASS verdict scoring below the
+        threshold still fails. Raises :class:`RuntimeError` when no
+        API key is present, exactly like :meth:`evaluate`.
+        """
+        prompt = (
+            "You are grading an AI agent's answer against a rubric.\n\n"
+            f"Rubric: {rubric}\n\n"
+            + (f"Task input: {task_input}\n\n" if task_input else "")
+            + f"Candidate final answer: {candidate_answer}\n\n"
+            "Reply with exactly one line in the format: PASS|score|reason or "
+            "FAIL|score|reason, where score is a float between 0 and 1 "
+            "for how well the answer satisfies the rubric."
+        )
+        passed, score, reason = self._verdict_for_prompt(prompt)
+        if threshold is not None and score < threshold:
+            if passed:
+                reason = f"{reason} (score {score:.2f} below threshold {threshold})"
+            passed = False
+        return self._result(
+            passed,
+            score,
+            reason,
+            model=self.model,
+            provider=self.provider,
+            rubric=rubric,
+            threshold=threshold,
+        )
+
+
+def llm_judge_from_env(
+    provider: str | None = None,
+    model: str | None = None,
+    criteria: str | None = None,
+) -> LLMJudge:
+    """Build an :class:`LLMJudge`, picking the provider from available keys.
+
+    An explicit ``provider`` wins. Otherwise OpenAI is used when
+    ``OPENAI_API_KEY`` is set (or when neither key is set, so the
+    missing-key error names the default), and Anthropic when only
+    ``ANTHROPIC_API_KEY`` is set.
+    """
+    if provider is None:
+        provider = (
+            "anthropic"
+            if os.environ.get("ANTHROPIC_API_KEY") and not os.environ.get("OPENAI_API_KEY")
+            else "openai"
+        )
+    kwargs: dict[str, Any] = {"provider": provider, "model": model}
+    if criteria is not None:
+        kwargs["criteria"] = criteria
+    return LLMJudge(**kwargs)
 
 
 class TrajectoryLLMJudge(LLMJudge):

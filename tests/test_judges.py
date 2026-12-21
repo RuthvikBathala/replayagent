@@ -220,6 +220,41 @@ def test_llm_judge_bad_provider():
         LLMJudge(provider="cohere")
 
 
+def test_llm_judge_evaluate_rubric_mocked(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    seen: list = []
+    monkeypatch.setitem(
+        __import__("sys").modules,
+        "openai",
+        _fake_openai_verdict_capture("PASS|0.85|geographically accurate", seen),
+    )
+    r = LLMJudge().evaluate_rubric(
+        "Answer is geographically accurate",
+        "The capital of France is Paris.",
+        task_input={"question": "What is the capital of France?"},
+    )
+    assert r.passed and r.score == pytest.approx(0.85)
+    assert r.details["rubric"] == "Answer is geographically accurate"
+    prompt = seen[0][0]["content"]
+    assert "Answer is geographically accurate" in prompt
+    assert "The capital of France is Paris." in prompt
+    # Rubric grading has no baseline answer to match against.
+    assert "Baseline" not in prompt
+
+
+def test_llm_judge_evaluate_rubric_threshold_and_no_key(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setitem(
+        __import__("sys").modules, "openai", _fake_openai_verdict("PASS|0.6|partly poetic")
+    )
+    assert LLMJudge().evaluate_rubric("poetic", "roses").passed
+    below = LLMJudge().evaluate_rubric("poetic", "roses", threshold=0.8)
+    assert not below.passed and "below threshold" in below.reason
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="OPENAI_API_KEY"):
+        LLMJudge().evaluate_rubric("poetic", "roses")
+
+
 def _fake_openai_verdict_capture(line: str, seen: list):
     """Fake openai module that records the prompt sent to the model."""
 

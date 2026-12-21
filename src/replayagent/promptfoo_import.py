@@ -7,17 +7,23 @@ inputs) and ``assert`` entries (``equals``, ``contains``,
 ``llm-rubric``, ...) checked against the model's output.
 
 This importer turns each such test into a regression case: ``vars``
-become the case input and the deterministic assertions become
+become the case input and the assertions become
 :class:`~replayagent.cases.CaseAssertion` checks that ``check_case``
 enforces with their original meaning — a ``contains`` assertion stays
-a contains check, it is not flattened into an exact-match expectation.
+a contains check, it is not flattened into an exact-match expectation,
+and an ``llm-rubric`` assertion (rubric text plus its ``threshold``,
+when set) is graded by the LLM judge against the candidate's answer
+when the case is checked (that needs ``OPENAI_API_KEY`` or
+``ANTHROPIC_API_KEY`` at check time; without one the assertion fails
+loudly instead of passing).
 
-Assertions replayagent cannot enforce deterministically (``llm-rubric``,
-``similar``, ``javascript``, ``python``, ...) are never silently
-dropped: they are reported in the import result and recorded in the
-case metadata. A test whose assertions are *all* unenforceable (or
-which has none) is skipped and reported instead of becoming a case
-that would pass any candidate — a false green is worse than no case.
+Assertions replayagent cannot enforce (``similar``, ``javascript``,
+``python``, ...) are never silently dropped: they are reported in the
+import result and recorded in the case metadata. A test whose
+assertions are *all* unenforceable (or which has none) is skipped and
+reported instead of becoming a case that would pass any candidate — a
+false green is worse than no case. A rubric-only test does import:
+the rubric is its enforced check.
 
 Import is idempotent: a case's id is a hash of its test definition, so
 re-importing the same config reports the cases as already present
@@ -41,7 +47,7 @@ import yaml
 
 from replayagent.cases import (
     DEFAULT_CASES_DIR,
-    SUPPORTED_ASSERTION_TYPES,
+    ENFORCEABLE_ASSERTION_TYPES,
     CaseAssertion,
     RegressionCase,
     save_case,
@@ -214,7 +220,13 @@ def import_promptfoo_config(
                 skipped.append(SkippedAssertion(name, str(raw), None, "assertion has no 'type'"))
                 continue
             kind = str(raw["type"])
-            if kind in SUPPORTED_ASSERTION_TYPES:
+            if kind == "llm-rubric" and not str(raw.get("value") or "").strip():
+                skipped.append(
+                    SkippedAssertion(
+                        name, kind, raw.get("value"), "llm-rubric assertion has no rubric text"
+                    )
+                )
+            elif kind in ENFORCEABLE_ASSERTION_TYPES:
                 threshold = raw.get("threshold")
                 assertions.append(
                     CaseAssertion(
@@ -229,8 +241,8 @@ def import_promptfoo_config(
                         name,
                         kind,
                         raw.get("value"),
-                        "not deterministically enforceable by replayagent "
-                        "(needs an LLM judge or code execution)",
+                        "not enforceable by replayagent "
+                        "(needs code execution or an unsupported grader)",
                     )
                 )
         result.skipped_assertions.extend(skipped)

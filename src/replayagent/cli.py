@@ -20,7 +20,14 @@ from replayagent.ingest import (
     promote_draft,
     save_ingested,
 )
-from replayagent.judges import Judge, ToolCallJudge, get_judge
+from replayagent.judges import (
+    Judge,
+    LLMJudge,
+    ToolCallJudge,
+    TrajectoryLLMJudge,
+    get_judge,
+    llm_judge_from_env,
+)
 from replayagent.promptfoo_import import PromptfooImportError, import_promptfoo_config
 from replayagent.recorder import DEFAULT_STORE_DIR, Recorder, list_runs, load_run
 from replayagent.recorder import record as new_recording
@@ -72,14 +79,20 @@ def _load_agent_fn(spec: str | None) -> AgentFn:
 
 
 def _build_judges(
-    names: list[str], tools_mode: str = "strict", check_arguments: bool = False
+    names: list[str],
+    tools_mode: str = "strict",
+    check_arguments: bool = False,
+    llm_provider: str | None = None,
+    llm_model: str | None = None,
 ) -> list[Judge]:
     """Instantiate judges by short name.
 
     The ``tools`` judge honours ``--tools-mode`` / ``--check-args``: its
     comparison mode (strict / unordered / subset / superset, following
     LangChain agentevals) and whether call arguments are compared as
-    well as names. Other judges ignore those options.
+    well as names. The ``llm`` / ``llm-trajectory`` judges honour
+    ``--llm-provider`` / ``--llm-model`` when given. Other judges
+    ignore those options.
     """
     if tools_mode not in ToolCallJudge._MODES:
         raise typer.BadParameter(
@@ -89,9 +102,27 @@ def _build_judges(
     for name in names:
         if name == "tools":
             judges.append(ToolCallJudge(mode=tools_mode, check_arguments=check_arguments))
+        elif name in ("llm", "llm-trajectory") and (llm_provider or llm_model):
+            judges.append(
+                _rubric_judge(llm_provider, llm_model, trajectory=name == "llm-trajectory")
+            )
         else:
             judges.append(get_judge(name))
     return judges
+
+
+def _rubric_judge(
+    llm_provider: str | None, llm_model: str | None, trajectory: bool = False
+) -> LLMJudge:
+    """Build the LLM judge for rubric assertions (and --judge llm)."""
+    if llm_provider not in (None, "openai", "anthropic"):
+        raise typer.BadParameter(
+            f"--llm-provider must be openai or anthropic, got {llm_provider!r}"
+        )
+    if trajectory:
+        provider = llm_judge_from_env(provider=llm_provider).provider
+        return TrajectoryLLMJudge(provider=provider, model=llm_model)
+    return llm_judge_from_env(provider=llm_provider, model=llm_model)
 
 
 def _run_eval(
@@ -277,9 +308,10 @@ def import_promptfoo_cmd(
 ) -> None:
     """Import a Promptfoo suite's tests as regression cases.
 
-    Deterministic assertions (equals/contains/regex/...) become enforced
-    case assertions; llm-rubric and other unenforceable assertions are
-    reported, never silently dropped. Re-importing is idempotent.
+    Deterministic assertions (equals/contains/regex/...) and llm-rubric
+    assertions become enforced case assertions (rubrics are graded by
+    the LLM judge at eval-case time); other unenforceable assertions
+    are reported, never silently dropped. Re-importing is idempotent.
     """
     try:
         result = import_promptfoo_config(
@@ -328,17 +360,36 @@ def eval_case(
     check_args: bool = typer.Option(
         False, "--check-args", help="Also compare tool call arguments, not just names."
     ),
+    llm_provider: str | None = typer.Option(
+        None,
+        "--llm-provider",
+        help="Provider grading llm-rubric assertions (and --judge llm): "
+        "openai | anthropic. Defaults to whichever of OPENAI_API_KEY / "
+        "ANTHROPIC_API_KEY is set (OpenAI first).",
+    ),
+    llm_model: str | None = typer.Option(
+        None, "--llm-model", help="Model grading llm-rubric assertions."
+    ),
     store_dir: Path | None = typer.Option(None, "--store-dir", help="Run store directory."),
     cases_dir: Path | None = typer.Option(None, "--cases-dir", help="Regression cases directory."),
 ) -> None:
-    """Evaluate a run against a regression case. Exits 1 on regression (CI-friendly)."""
+    """Evaluate a run against a regression case. Exits 1 on regression (CI-friendly).
+
+    The case's own assertions always run, including llm-rubric ones —
+    those are graded by an LLM judge and need OPENAI_API_KEY or
+    ANTHROPIC_API_KEY set; without a key they fail rather than pass.
+    """
     try:
         case = load_case(case_id, cases_dir)
     except FileNotFoundError as exc:
         raise typer.BadParameter(str(exc))
     cand = load_run(candidate, store_dir)
-    judges = _build_judges(judge, tools_mode, check_args) if judge else None
-    diff = check_case(case, cand, judges=judges)
+    judges = (
+        _build_judges(judge, tools_mode, check_args, llm_provider, llm_model) if judge else None
+    )
+    diff = check_case(
+        case, cand, judges=judges, rubric_judge=_rubric_judge(llm_provider, llm_model)
+    )
     terminal_report(diff, console)
     raise typer.Exit(code=1 if diff.is_regression else 0)
 
