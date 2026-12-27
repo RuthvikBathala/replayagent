@@ -15,6 +15,7 @@ one (a judge fails, or the tool-call sequence changes).
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -58,6 +59,33 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 def _safe_name(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", name).strip("_") or "snapshot"
+
+
+def _default_snapshot_name(request: pytest.FixtureRequest, *, shared_dir: bool) -> str:
+    """A snapshot name that is unique per test and stable across machines.
+
+    The readable part is the test's class and function (with parameters).
+    The hash covers the test file too, so tests in sibling files that share
+    one snapshot folder never collide, and it is taken over the raw node
+    parts, so names that only differ in punctuation or in ``__`` stay apart.
+    The file is identified by its name when snapshots sit next to it, and by
+    its path from the rootdir when every test shares one configured folder.
+    """
+    test_path = Path(request.path)
+    if shared_dir:
+        try:
+            file_id = test_path.relative_to(Path(request.config.rootpath)).as_posix()
+        except ValueError:
+            file_id = test_path.as_posix()
+    else:
+        file_id = test_path.name
+    test_parts = request.node.nodeid.split("::")[1:] or [request.node.name]
+    key = "\0".join([file_id, *test_parts])
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:10]
+    readable = "__".join(test_parts)
+    if shared_dir:
+        readable = f"{test_path.stem}__{readable}"
+    return f"{_safe_name(readable)}-{digest}"
 
 
 class AgentSnapshot:
@@ -149,13 +177,7 @@ def agent_snapshot(request: pytest.FixtureRequest) -> AgentSnapshot:
             snapshot_dir = Path(config.rootpath) / snapshot_dir
     else:
         snapshot_dir = Path(request.path).parent / SNAPSHOT_FOLDER
-    # The test's node id after the file path keeps names unique within a file
-    # (TestA::test_x and TestB::test_x differ); with one shared snapshot
-    # directory, the file name is added so tests in different files differ too.
-    file_part, *test_parts = request.node.nodeid.split("::")
-    default_name = "__".join(test_parts) or request.node.name
-    if configured:
-        default_name = f"{Path(file_part).stem}__{default_name}"
+    default_name = _default_snapshot_name(request, shared_dir=bool(configured))
     return AgentSnapshot(
         snapshot_dir=snapshot_dir,
         default_name=default_name,
