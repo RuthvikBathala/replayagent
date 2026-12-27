@@ -88,3 +88,43 @@ def test_langgraph_adapter_missing_dep():
     rec = Recorder("a", autosave=False)
     with pytest.raises(ImportError, match="pip install"):
         record_langgraph_run(object(), {}, rec)
+
+
+def _scripted_graph():
+    """A real LangGraph agent loop with a scripted model node (no LLM needed)."""
+    from langchain_core.messages import AIMessage, ToolMessage
+    from langchain_core.tools import tool
+    from langgraph.graph import START, MessagesState, StateGraph
+    from langgraph.prebuilt import ToolNode, tools_condition
+
+    @tool
+    def lookup_order(order_id: str) -> str:
+        """Look up an order."""
+        return "shipped"
+
+    def model(state):
+        last = state["messages"][-1]
+        if isinstance(last, ToolMessage):
+            return {"messages": [AIMessage(content=f"Order is {last.content}.")]}
+        call = {"name": "lookup_order", "args": {"order_id": "A1"}, "id": "c1"}
+        return {"messages": [AIMessage(content="", tool_calls=[call])]}
+
+    graph = StateGraph(MessagesState)
+    graph.add_node("agent", model)
+    graph.add_node("tools", ToolNode([lookup_order]))
+    graph.add_edge(START, "agent")
+    graph.add_conditional_edges("agent", tools_condition)
+    graph.add_edge("tools", "agent")
+    return graph.compile()
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_langgraph_adapter_records_tools_and_final_answer(stream):
+    pytest.importorskip("langgraph")
+    from replayagent.adapters.langgraph import record_langgraph_run
+
+    rec = Recorder("a", autosave=False)
+    record_langgraph_run(_scripted_graph(), {"messages": [("user", "where?")]}, rec, stream=stream)
+    traj = rec.trajectory
+    assert traj.tool_call_names() == ["lookup_order"]
+    assert traj.final_answer() == "Order is shipped."
