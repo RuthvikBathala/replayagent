@@ -1,0 +1,7 @@
+{"kind": "trajectory", "run_id": "test_support_agent_Where_is_my_refund", "agent_name": "test_support_agent_Where_is_my_refund", "model": "router-v1", "input": {"query": "Where is my refund?"}, "created_at": "2026-12-27T19:14:50.633633Z", "metadata": {}}
+{"kind": "step", "type": "llm_call", "timestamp": "2026-12-27T19:14:50.633596Z", "payload": {"messages": [{"role": "user", "content": "Where is my refund?"}], "response": "plan: lookup_user, check_refund_status", "model": "router-v1", "usage": {}}, "metadata": {}}
+{"kind": "step", "type": "tool_call", "timestamp": "2026-12-27T19:14:50.633607Z", "payload": {"name": "lookup_user", "arguments": {"query": "Where is my refund?"}}, "metadata": {}}
+{"kind": "step", "type": "tool_result", "timestamp": "2026-12-27T19:14:50.633612Z", "payload": {"name": "lookup_user", "result": {"id": "u_1", "plan": "pro"}}, "metadata": {}}
+{"kind": "step", "type": "tool_call", "timestamp": "2026-12-27T19:14:50.633615Z", "payload": {"name": "check_refund_status", "arguments": {"query": "Where is my refund?"}}, "metadata": {}}
+{"kind": "step", "type": "tool_result", "timestamp": "2026-12-27T19:14:50.633618Z", "payload": {"name": "check_refund_status", "result": {"status": "pending"}}, "metadata": {}}
+{"kind": "step", "type": "final_answer", "timestamp": "2026-12-27T19:14:50.633622Z", "payload": {"text": "Your refund is still pending."}, "metadata": {}}

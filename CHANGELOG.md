@@ -17,6 +17,13 @@ regression, so it drops straight into CI.
 
 ### Added
 
+- pytest plugin with an `agent_snapshot` fixture: record a baseline trajectory
+  with `pytest --replayagent-update`, then fail the test when a later run
+  regresses. Registered automatically through the `pytest11` entry point.
+- `replayagent.testing`: `assert_no_regression` and `assert_matches_case`
+  helpers that raise a readable `AgentRegression` (an `AssertionError`).
+- Runnable, keyless examples: a pytest snapshot suite and a Promptfoo import,
+  plus a guide for teams moving off OpenAI's hosted Evals.
 - Record, replay and diff agent trajectories from Python (`record`, `replay`,
   `diff_trajectories`) or the `replayagent` CLI. Runs are stored as JSONL
   under `.replayagent/runs/`.
