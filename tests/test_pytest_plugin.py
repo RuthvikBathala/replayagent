@@ -29,14 +29,14 @@ def test_missing_snapshot_fails_with_hint(pytester):
     _write(pytester)
     result = pytester.runpytest()
     result.assert_outcomes(failed=1)
-    result.stdout.fnmatch_lines(["*No agent snapshot 'test_agent'*--replayagent-update*"])
+    result.stdout.fnmatch_lines(["*No agent snapshot 'test_agent-*'*--replayagent-update*"])
 
 
 def test_update_records_then_check_passes(pytester):
     _write(pytester)
     pytester.runpytest("--replayagent-update").assert_outcomes(passed=1)
-    snapshot = pytester.path / "__agent_snapshots__" / "test_agent.jsonl"
-    assert snapshot.exists()
+    snapshots = list((pytester.path / "__agent_snapshots__").glob("test_agent-*.jsonl"))
+    assert len(snapshots) == 1
     pytester.runpytest().assert_outcomes(passed=1)
 
 
@@ -62,7 +62,7 @@ def test_snapshot_dir_ini_option(pytester):
     pytester.makeini("[pytest]\nreplayagent_snapshot_dir = snaps\n")
     _write(pytester)
     pytester.runpytest("--replayagent-update").assert_outcomes(passed=1)
-    assert (pytester.path / "snaps" / "test_agent__test_agent.jsonl").exists()
+    assert len(list((pytester.path / "snaps").glob("test_agent__test_agent-*.jsonl"))) == 1
 
 
 def test_same_method_name_in_two_classes_gets_two_snapshots(pytester):
@@ -82,7 +82,57 @@ class TestB:
     )
     pytester.runpytest("--replayagent-update").assert_outcomes(passed=2)
     snaps = sorted(p.name for p in (pytester.path / "__agent_snapshots__").iterdir())
-    assert snaps == ["TestA__test_x.jsonl", "TestB__test_x.jsonl"]
+    assert len(snaps) == 2
+    assert snaps[0].startswith("TestA__test_x-") and snaps[1].startswith("TestB__test_x-")
+    pytester.runpytest().assert_outcomes(passed=2)
+
+
+_SAME_NAME = """
+def agent(input_data, rec):
+    rec.final_answer(ANSWER)
+
+def test_x(agent_snapshot):
+    agent_snapshot(agent, {"q": 1})
+"""
+
+
+def test_same_test_name_in_sibling_files_gets_two_snapshots(pytester):
+    pytester.makepyfile(
+        test_a="ANSWER = 'a'\n" + _SAME_NAME,
+        test_b="ANSWER = 'b'\n" + _SAME_NAME,
+    )
+    pytester.runpytest("--replayagent-update").assert_outcomes(passed=2)
+    assert len(list((pytester.path / "__agent_snapshots__").iterdir())) == 2
+    pytester.runpytest().assert_outcomes(passed=2)
+
+
+def test_same_file_name_in_two_folders_with_shared_dir(pytester):
+    pytester.makeini("[pytest]\nreplayagent_snapshot_dir = snaps\n")
+    for folder, answer in (("one", "a"), ("two", "b")):
+        sub = pytester.mkpydir(folder)
+        (sub / "test_same.py").write_text(f"ANSWER = {answer!r}\n" + _SAME_NAME)
+    pytester.runpytest("--replayagent-update").assert_outcomes(passed=2)
+    assert len(list((pytester.path / "snaps").iterdir())) == 2
+    pytester.runpytest().assert_outcomes(passed=2)
+
+
+def test_double_underscores_in_names_do_not_collide(pytester):
+    pytester.makepyfile(
+        test_dunder="""
+def agent(input_data, rec):
+    rec.final_answer(str(input_data["q"]))
+
+class TestA:
+    def test__B__test_x(self, agent_snapshot):
+        agent_snapshot(agent, {"q": 1})
+
+class TestA__test__B:
+    def test_x(self, agent_snapshot):
+        agent_snapshot(agent, {"q": 2})
+"""
+    )
+    pytester.runpytest("--replayagent-update").assert_outcomes(passed=2)
+    assert len(list((pytester.path / "__agent_snapshots__").iterdir())) == 2
     pytester.runpytest().assert_outcomes(passed=2)
 
 
