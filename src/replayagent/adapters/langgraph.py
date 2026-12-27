@@ -64,6 +64,10 @@ def record_langgraph_run(
 
     final_output: Any = None
     seen_ids: set[str] = set()
+    # Messages in the order they were seen. In stream mode the last chunk is
+    # keyed by node name (``{"agent": {"messages": [...]}}``), so the final AI
+    # message has to come from what was streamed, not from the last chunk.
+    streamed: list[Any] = []
     if stream:
         for chunk in graph.stream(input, config=stream_config or {}):
             final_output = chunk
@@ -74,6 +78,7 @@ def record_langgraph_run(
                     if mid in seen_ids:
                         continue
                     seen_ids.add(mid)
+                    streamed.append(msg)
                     _message_to_steps(msg, recorder)
     else:
         final_output = graph.invoke(input, config=stream_config or {})
@@ -85,8 +90,8 @@ def record_langgraph_run(
 
     # Record the final AI message text as the final answer.
     last_text: str | None = None
-    search_space = []
-    if isinstance(final_output, dict):
+    search_space: list[Any] = streamed
+    if not stream and isinstance(final_output, dict):
         maybe = final_output.get("messages", [])
         search_space = maybe if isinstance(maybe, list) else []
     for msg in reversed(search_space):

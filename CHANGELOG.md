@@ -24,6 +24,10 @@ regression, so it drops straight into CI.
   helpers that raise a readable `AgentRegression` (an `AssertionError`).
 - Runnable, keyless examples: a pytest snapshot suite and a Promptfoo import,
   plus a guide for teams moving off OpenAI's hosted Evals.
+- Two more keyless examples: a tool-calling OpenAI SDK agent (`--live` uses the
+  real API) and a LangGraph agent loop, each caught dropping its tool call.
+- A 20-second terminal demo in the README, rendered from `docs/demo.tape` with
+  VHS.
 - Record, replay and diff agent trajectories from Python (`record`, `replay`,
   `diff_trajectories`) or the `replayagent` CLI. Runs are stored as JSONL
   under `.replayagent/runs/`.

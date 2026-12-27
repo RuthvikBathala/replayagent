@@ -6,6 +6,8 @@
 
 **Record, replay, and regression-test AI agent trajectories. pytest for AI agents.**
 
+![replayagent recording a run, replaying it on a cheaper model, and failing on the changed answer](https://raw.githubusercontent.com/RuthvikBathala/replayagent/main/docs/demo.gif)
+
 Model upgrades break agents silently. A new model version answers slightly differently,
 calls tools in a different order, or drops a tool call entirely — and nothing in your
 CI catches it, because there was nothing to catch it *against*. replayagent fixes that:
@@ -244,6 +246,35 @@ replayagent eval $BASELINE --candidate $CANDIDATE --judge tools --check-args
 `--tools-mode` is `strict` (default), `unordered`, `subset`, or `superset`. The mode governs
 the verdict: when the tools judge passes, its mode decides whether an added or dropped call
 counts as a regression — with no tools judge selected, any tool-call change still fails.
+
+## Examples
+
+Runnable scripts live in [`examples/`](https://github.com/RuthvikBathala/replayagent/tree/main/examples).
+All of them run offline with no API key:
+
+- `openai_agent.py`: a tool-calling OpenAI SDK agent that skips its tool after a model swap, and gets caught (`--live` uses the real API)
+- `langgraph_agent.py`: the same regression in a LangGraph agent loop (`pip install "replayagent-eval[langgraph]"`)
+- `promptfoo/`: import a Promptfoo suite and check an agent against the imported cases
+- `pytest_snapshot/`: snapshot-style trajectory tests with the `agent_snapshot` fixture and committed baselines
+
+## How it compares
+
+replayagent does one job: it catches an agent that now takes a different path,
+in CI, with no account or hosted service. The bigger tools do more, and
+several work well alongside it.
+
+| | Records and replays a run on a new model | Tool-call checks | pytest | Needs an account |
+|---|---|---|---|---|
+| **replayagent** | Yes, as local JSONL | strict / unordered / subset / superset, with arguments; LLM judge over the whole path | `agent_snapshot` fixture with committed baselines | No |
+| [Promptfoo](https://www.promptfoo.dev/docs/guides/trace-based-agent-evals/) | Re-runs a YAML suite against each provider | `trajectory:tool-sequence` and `trajectory:tool-args-match`, read from OpenTelemetry traces | Its own CLI | No |
+| [DeepEval](https://deepeval.com/docs/metrics-tool-correctness) | No, you build the test cases | `ToolCorrectnessMetric`: names, with optional order and arguments | `assert_test` with `deepeval test run` | No (cloud reports optional) |
+| [LangSmith](https://docs.langchain.com/langsmith/pytest) | Datasets and experiments in the hosted app | Through evaluators such as agentevals | `@pytest.mark.langsmith`, synced to LangSmith | Yes, for tracking |
+| [agentevals](https://github.com/langchain-ai/agentevals) | No, you supply the trajectories | strict / unordered / subset / superset; LLM judge | Use inside your own tests | No |
+
+Two things only replayagent does today: it imports a Promptfoo suite as
+regression cases, and it clusters production-trace failures into draft cases
+for review. Its tool-match modes follow agentevals, so the two agree on what
+`subset` and `superset` mean.
 
 ## Architecture
 
