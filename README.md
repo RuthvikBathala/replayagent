@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/RuthvikBathala/replayagent/actions/workflows/ci.yml/badge.svg)](https://github.com/RuthvikBathala/replayagent/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue)](https://www.python.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/RuthvikBathala/replayagent/blob/main/LICENSE)
 
 **Record, replay, and regression-test AI agent trajectories. pytest for AI agents.**
 
@@ -25,7 +25,7 @@ trajectories with pluggable judges. If anything regresses, your pipeline fails.
 ## Quickstart
 
 ```bash
-pip install replayagent
+pip install replayagent-eval
 ```
 
 ```python
@@ -180,7 +180,7 @@ changed — wire it into CI:
 
 ```yaml
 # .github/workflows/agent-eval.yml
-- run: pip install replayagent
+- run: pip install replayagent-eval
 - run: replayagent eval $BASELINE_RUN --candidate $CANDIDATE_RUN --judge exact --judge tools
 ```
 
@@ -244,7 +244,7 @@ a framework or LLM SDK unless you use that adapter.
 
 ```python
 from replayagent import record
-from replayagent.adapters.langgraph import record_langgraph_run  # pip install replayagent[langgraph]
+from replayagent.adapters.langgraph import record_langgraph_run  # pip install replayagent-eval[langgraph]
 
 with record("my-graph", model="gpt-4o") as rec:
     record_langgraph_run(graph, {"messages": [("user", "hi")]}, rec)
@@ -255,7 +255,7 @@ with record("my-graph", model="gpt-4o") as rec:
 ```python
 import openai
 from replayagent import record
-from replayagent.adapters.openai import RecordedOpenAIClient  # pip install replayagent[openai]
+from replayagent.adapters.openai import RecordedOpenAIClient  # pip install replayagent-eval[openai]
 
 with record("my-agent", model="gpt-4o-mini") as rec:
     client = RecordedOpenAIClient(openai.OpenAI(), rec)
@@ -269,7 +269,7 @@ stdlib-only HTTP service where tenants submit trajectories with an API key,
 store them per tenant in SQLite, and fetch diff/regression reports computed
 by the core engine. Run it locally with
 `REPLAYAGENT_HOSTED_ADMIN_KEY=dev-admin python -m replayagent.hosted`.
-See [HOSTED_NOTES.md](HOSTED_NOTES.md) for the API, design, and what is
+See [HOSTED_NOTES.md](https://github.com/RuthvikBathala/replayagent/blob/main/HOSTED_NOTES.md) for the API, design, and what is
 still missing before a real launch. Not deployed anywhere.
 
 ## Roadmap
@@ -292,4 +292,4 @@ python -m pytest -q
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](https://github.com/RuthvikBathala/replayagent/blob/main/LICENSE).

@@ -1,6 +1,6 @@
 """OpenAI adapter: wrap a chat.completions client to log LLM calls as steps.
 
-Requires the ``openai`` extra: ``pip install replayagent[openai]``.
+Requires the ``openai`` extra: ``pip install replayagent-eval[openai]``.
 """
 
 from __future__ import annotations
