@@ -56,6 +56,31 @@ diff = diff_trajectories(baseline, candidate, judges=[ExactMatchJudge(), ToolCal
 print("regression:", diff.is_regression)  # False — same tools, same answer
 ```
 
+### pytest plugin: snapshot-test your agent
+
+Installing replayagent also installs a pytest plugin with an `agent_snapshot`
+fixture. It runs your agent, saves the trajectory as a baseline next to the
+test, and fails the test when a later run regresses against it.
+
+```python
+def test_password_reset(agent_snapshot):
+    agent_snapshot(my_agent, {"query": "I forgot my password"}, model="gpt-4o-mini")
+```
+
+```bash
+pytest --replayagent-update   # record baselines into __agent_snapshots__/, then commit them
+pytest                        # fails if the tool calls or the final answer change
+```
+
+Options: `judges=[...]` (default `["exact", "tools"]`), `tools_mode=`
+(`strict`, `unordered`, `subset`, `superset`), `check_arguments=True`, and
+`name=` to keep several snapshots in one test. Set `replayagent_snapshot_dir`
+in your pytest config to store baselines in one folder instead. Outside pytest,
+`replayagent.testing.assert_no_regression` and `assert_matches_case` raise an
+`AssertionError` with the same readable message. See
+[`examples/pytest_snapshot/`](https://github.com/RuthvikBathala/replayagent/tree/main/examples/pytest_snapshot)
+for a runnable example that needs no API key.
+
 ### CLI
 
 ```bash
@@ -105,6 +130,10 @@ reviewer knows the right behaviour. The original run is kept untouched inside
 the case for provenance.
 
 ### Importing a Promptfoo suite
+
+Moving off OpenAI's hosted Evals? The step-by-step guide is in
+[docs/migrating-from-openai-evals.md](https://github.com/RuthvikBathala/replayagent/blob/main/docs/migrating-from-openai-evals.md),
+with a runnable example in [`examples/promptfoo/`](https://github.com/RuthvikBathala/replayagent/tree/main/examples/promptfoo).
 
 OpenAI shut down its hosted Evals product on 2026-11-30 and points migrants at
 Promptfoo, so plenty of suites now live in `promptfooconfig.yaml`. Import one
@@ -228,6 +257,8 @@ src/replayagent/
 ├── promptfoo_import.py # Import a Promptfoo suite as regression cases
 ├── ingest.py       # Production traces: ingest -> cluster failures -> draft cases
 ├── diff.py         # Step-by-step diff + regression verdict
+├── testing.py      # assert_no_regression / assert_matches_case helpers
+├── pytest_plugin.py # agent_snapshot fixture (auto-registered pytest plugin)
 ├── reporters.py    # terminal (rich) | JSON | JUnit XML | static HTML
 ├── cli.py          # typer CLI
 └── adapters/
@@ -274,7 +305,6 @@ still missing before a real launch. Not deployed anywhere.
 
 ## Roadmap
 
-- Pytest plugin (`@pytest.mark.agent_eval`) for trajectory assertions in test suites
 - Deterministic tool mocking during replay (serve recorded tool results)
 - Cost/latency tracking per run (token usage is already captured on steps)
 - Web dashboard for browsing runs and diffs

@@ -1,0 +1,23 @@
+# A small Promptfoo suite, as a team moving off OpenAI's hosted Evals might have.
+# Import it with:  replayagent import-promptfoo examples/promptfoo/promptfooconfig.yaml
+description: Support agent answers
+defaultTest:
+  assert:
+    - type: not-contains
+      value: "As an AI"
+tests:
+  - vars:
+      query: "I forgot my password"
+    assert:
+      - type: icontains
+        value: "reset link"
+  - vars:
+      query: "Where is my refund?"
+    assert:
+      - type: contains
+        value: "pending"
+  - vars:
+      query: "How do I export my data?"
+    assert:
+      - type: icontains
+        value: "help article"
