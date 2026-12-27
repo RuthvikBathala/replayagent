@@ -149,8 +149,15 @@ def agent_snapshot(request: pytest.FixtureRequest) -> AgentSnapshot:
             snapshot_dir = Path(config.rootpath) / snapshot_dir
     else:
         snapshot_dir = Path(request.path).parent / SNAPSHOT_FOLDER
+    # The test's node id after the file path keeps names unique within a file
+    # (TestA::test_x and TestB::test_x differ); with one shared snapshot
+    # directory, the file name is added so tests in different files differ too.
+    file_part, *test_parts = request.node.nodeid.split("::")
+    default_name = "__".join(test_parts) or request.node.name
+    if configured:
+        default_name = f"{Path(file_part).stem}__{default_name}"
     return AgentSnapshot(
         snapshot_dir=snapshot_dir,
-        default_name=request.node.name,
+        default_name=default_name,
         update=bool(config.getoption("--replayagent-update")),
     )
