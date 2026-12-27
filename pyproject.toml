@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "replayagent"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Record, replay, and regression-test AI agent trajectories — pytest for AI agents."
 readme = "README.md"
 license = { text = "MIT" }
@@ -43,6 +43,13 @@ replayagent-hosted = "replayagent.hosted.app:main"
 Homepage = "https://github.com/RuthvikBathala/replayagent"
 Repository = "https://github.com/RuthvikBathala/replayagent"
 Issues = "https://github.com/RuthvikBathala/replayagent/issues"
+Changelog = "https://github.com/RuthvikBathala/replayagent/blob/main/CHANGELOG.md"
+
+[tool.hatch.version]
+path = "src/replayagent/__init__.py"
+
+[tool.hatch.build.targets.sdist]
+exclude = [".github", "Dockerfile", ".dockerignore", "render.yaml"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/replayagent"]

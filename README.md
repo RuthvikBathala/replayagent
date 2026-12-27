@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/RuthvikBathala/replayagent/actions/workflows/ci.yml/badge.svg)](https://github.com/RuthvikBathala/replayagent/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue)](https://www.python.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/RuthvikBathala/replayagent/blob/main/LICENSE)
 
 **Record, replay, and regression-test AI agent trajectories. pytest for AI agents.**
 
@@ -269,7 +269,7 @@ stdlib-only HTTP service where tenants submit trajectories with an API key,
 store them per tenant in SQLite, and fetch diff/regression reports computed
 by the core engine. Run it locally with
 `REPLAYAGENT_HOSTED_ADMIN_KEY=dev-admin python -m replayagent.hosted`.
-See [HOSTED_NOTES.md](HOSTED_NOTES.md) for the API, design, and what is
+See [HOSTED_NOTES.md](https://github.com/RuthvikBathala/replayagent/blob/main/HOSTED_NOTES.md) for the API, design, and what is
 still missing before a real launch. Not deployed anywhere.
 
 ## Roadmap
@@ -292,4 +292,4 @@ python -m pytest -q
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](https://github.com/RuthvikBathala/replayagent/blob/main/LICENSE).
