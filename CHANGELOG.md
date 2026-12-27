@@ -6,7 +6,9 @@ All notable changes to this project are listed here. The format follows
 
 ## [0.1.0] - Unreleased
 
-First public release on PyPI.
+First public release on PyPI, as `replayagent-eval`. Install it with
+`pip install replayagent-eval`; the import name and the CLI command stay
+`replayagent`.
 
 replayagent records real AI agent runs (LLM calls, tool calls, results and the
 final answer), replays them against a new model or config, and diffs the two
@@ -29,8 +31,8 @@ regression, so it drops straight into CI.
 - Promptfoo import: turn a `promptfooconfig.yaml` suite into regression cases,
   including `llm-rubric` assertions enforced through the LLM judge.
 - Reports in the terminal or as HTML (`replayagent report --format html`).
-- Adapters for LangGraph (`replayagent[langgraph]`) and the OpenAI SDK
-  (`replayagent[openai]`).
+- Adapters for LangGraph (`replayagent-eval[langgraph]`) and the OpenAI SDK
+  (`replayagent-eval[openai]`).
 - An experimental, local-only hosted service (`replayagent-hosted`), stdlib
   only. Not deployed anywhere.
 

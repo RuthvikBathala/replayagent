@@ -1,6 +1,6 @@
 """LangGraph adapter: record a compiled graph run as a replayagent trajectory.
 
-Requires the ``langgraph`` extra: ``pip install replayagent[langgraph]``.
+Requires the ``langgraph`` extra: ``pip install replayagent-eval[langgraph]``.
 """
 
 from __future__ import annotations
@@ -59,7 +59,7 @@ def record_langgraph_run(
         from langchain_core.messages import AIMessage
     except ImportError as exc:
         raise ImportError(
-            "record_langgraph_run needs langchain-core: pip install replayagent[langgraph]"
+            "record_langgraph_run needs langchain-core: pip install replayagent-eval[langgraph]"
         ) from exc
 
     final_output: Any = None

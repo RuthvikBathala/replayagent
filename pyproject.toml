@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "replayagent"
+name = "replayagent-eval"
 dynamic = ["version"]
 description = "Record, replay, and regression-test AI agent trajectories — pytest for AI agents."
 readme = "README.md"

@@ -25,7 +25,7 @@ trajectories with pluggable judges. If anything regresses, your pipeline fails.
 ## Quickstart
 
 ```bash
-pip install replayagent
+pip install replayagent-eval
 ```
 
 ```python
@@ -180,7 +180,7 @@ changed — wire it into CI:
 
 ```yaml
 # .github/workflows/agent-eval.yml
-- run: pip install replayagent
+- run: pip install replayagent-eval
 - run: replayagent eval $BASELINE_RUN --candidate $CANDIDATE_RUN --judge exact --judge tools
 ```
 
@@ -244,7 +244,7 @@ a framework or LLM SDK unless you use that adapter.
 
 ```python
 from replayagent import record
-from replayagent.adapters.langgraph import record_langgraph_run  # pip install replayagent[langgraph]
+from replayagent.adapters.langgraph import record_langgraph_run  # pip install replayagent-eval[langgraph]
 
 with record("my-graph", model="gpt-4o") as rec:
     record_langgraph_run(graph, {"messages": [("user", "hi")]}, rec)
@@ -255,7 +255,7 @@ with record("my-graph", model="gpt-4o") as rec:
 ```python
 import openai
 from replayagent import record
-from replayagent.adapters.openai import RecordedOpenAIClient  # pip install replayagent[openai]
+from replayagent.adapters.openai import RecordedOpenAIClient  # pip install replayagent-eval[openai]
 
 with record("my-agent", model="gpt-4o-mini") as rec:
     client = RecordedOpenAIClient(openai.OpenAI(), rec)
