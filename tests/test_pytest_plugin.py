@@ -62,7 +62,28 @@ def test_snapshot_dir_ini_option(pytester):
     pytester.makeini("[pytest]\nreplayagent_snapshot_dir = snaps\n")
     _write(pytester)
     pytester.runpytest("--replayagent-update").assert_outcomes(passed=1)
-    assert (pytester.path / "snaps" / "test_agent.jsonl").exists()
+    assert (pytester.path / "snaps" / "test_agent__test_agent.jsonl").exists()
+
+
+def test_same_method_name_in_two_classes_gets_two_snapshots(pytester):
+    pytester.makepyfile(
+        test_classes="""
+def agent(input_data, rec):
+    rec.final_answer(str(input_data["q"]))
+
+class TestA:
+    def test_x(self, agent_snapshot):
+        agent_snapshot(agent, {"q": "a"})
+
+class TestB:
+    def test_x(self, agent_snapshot):
+        agent_snapshot(agent, {"q": "b"})
+"""
+    )
+    pytester.runpytest("--replayagent-update").assert_outcomes(passed=2)
+    snaps = sorted(p.name for p in (pytester.path / "__agent_snapshots__").iterdir())
+    assert snaps == ["TestA__test_x.jsonl", "TestB__test_x.jsonl"]
+    pytester.runpytest().assert_outcomes(passed=2)
 
 
 def test_duplicate_snapshot_name_in_one_test_errors(pytester):
