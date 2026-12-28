@@ -1,5 +1,6 @@
 """Promptfoo import: suites become regression cases with assertions intact."""
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -90,7 +91,7 @@ class FakeRubricJudge(LLMJudge):
         )
 
 
-def fake_openai_module(line: str, seen: list | None = None):
+def fake_openai_module(line: str, seen: list | None = None, models: list | None = None):
     """Fake openai module whose chat.completions returns `line`."""
 
     import types
@@ -108,6 +109,8 @@ def fake_openai_module(line: str, seen: list | None = None):
         def create(self, **kwargs):
             if seen is not None:
                 seen.append(kwargs.get("messages", []))
+            if models is not None:
+                models.append(kwargs.get("model"))
             return _Resp()
 
     class _Chat:
@@ -118,6 +121,31 @@ def fake_openai_module(line: str, seen: list | None = None):
 
     mod = types.ModuleType("openai")
     mod.OpenAI = lambda: _Client()
+    return mod
+
+
+def fake_anthropic_module(line: str, models: list | None = None):
+    """Fake anthropic module whose messages.create returns `line`."""
+
+    import types
+
+    class _Block:
+        text = line
+
+    class _Resp:
+        content = [_Block()]
+
+    class _Messages:
+        def create(self, **kwargs):
+            if models is not None:
+                models.append(kwargs.get("model"))
+            return _Resp()
+
+    class _Client:
+        messages = _Messages()
+
+    mod = types.ModuleType("anthropic")
+    mod.Anthropic = lambda: _Client()
     return mod
 
 
@@ -443,3 +471,354 @@ def test_legacy_skipped_rubric_metadata_still_enforced(tmp_path: Path, cases_dir
     assert check_case(
         legacy, candidate("roses are red"), rubric_judge=FakeRubricJudge(False)
     ).is_regression
+
+
+# --- Pinned grading provider (Promptfoo `provider:`) -----------------------
+
+
+def _import_config(tmp_path: Path, name: str, text: str):
+    """Import a one-test config from its own subdir; return (case, cases_dir)."""
+    subdir = tmp_path / name
+    subdir.mkdir(parents=True)
+    config = subdir / "promptfooconfig.yaml"
+    config.write_text(text, encoding="utf-8")
+    cases = subdir / "cases"
+    result = import_promptfoo_config(config, cases_dir=cases)
+    assert len(result.imported) == 1, result.skipped_tests
+    return result.imported[0], cases
+
+
+def _rubric(case):
+    return next(a for a in case.assertions if a.type == "llm-rubric")
+
+
+def test_import_preserves_assertion_pinned_provider(tmp_path: Path):
+    case, cases = _import_config(
+        tmp_path,
+        "assertion-pin",
+        "tests:\n"
+        "  - description: pinned\n"
+        "    vars: {question: 'poem'}\n"
+        "    assert:\n"
+        "      - {type: contains, value: rose, provider: 'google:gemini-2.5-pro'}\n"
+        "      - type: llm-rubric\n"
+        "        value: poetic\n"
+        "        provider: 'openai:gpt-4.1'\n",
+    )
+    rubric = _rubric(case)
+    assert rubric.provider == "openai:gpt-4.1"
+    assert rubric.provider_config_present is False
+    # Deterministic assertions do not grade, so their provider is ignored.
+    contains = next(a for a in case.assertions if a.type == "contains")
+    assert contains.provider is None
+    # The pin survives the round trip through the case file on disk.
+    assert _rubric(load_case(case.case_id, cases)).provider == "openai:gpt-4.1"
+
+
+@pytest.mark.parametrize(
+    ("name", "config", "expected"),
+    [
+        (
+            "default-only",
+            "defaultTest:\n"
+            "  options: {provider: 'openai:default-model'}\n"
+            "tests:\n"
+            "  - vars: {question: 'poem'}\n"
+            "    assert: [{type: llm-rubric, value: poetic}]\n",
+            "openai:default-model",
+        ),
+        (
+            "test-over-default",
+            "defaultTest:\n"
+            "  options: {provider: 'openai:default-model'}\n"
+            "tests:\n"
+            "  - vars: {question: 'poem'}\n"
+            "    options: {provider: 'anthropic:test-model'}\n"
+            "    assert: [{type: llm-rubric, value: poetic}]\n",
+            "anthropic:test-model",
+        ),
+        (
+            "assertion-over-test-and-default",
+            "defaultTest:\n"
+            "  options: {provider: 'openai:default-model'}\n"
+            "tests:\n"
+            "  - vars: {question: 'poem'}\n"
+            "    options: {provider: 'anthropic:test-model'}\n"
+            "    assert:\n"
+            "      - {type: llm-rubric, value: poetic, provider: 'openai:assertion-model'}\n",
+            "openai:assertion-model",
+        ),
+        (
+            # A defaultTest rubric merged into a test is graded by the
+            # test's pinned provider when it has none of its own.
+            "default-assert-test-pin",
+            "defaultTest:\n"
+            "  options: {provider: 'openai:default-model'}\n"
+            "  assert: [{type: llm-rubric, value: poetic}]\n"
+            "tests:\n"
+            "  - vars: {question: 'poem'}\n"
+            "    options: {provider: 'anthropic:test-model'}\n"
+            "    assert: [{type: contains, value: rose}]\n",
+            "anthropic:test-model",
+        ),
+    ],
+)
+def test_import_provider_fallback_precedence(tmp_path: Path, name, config, expected):
+    case, _ = _import_config(tmp_path, name, config)
+    assert _rubric(case).provider == expected
+
+
+def test_dict_provider_imports_id_only_and_never_persists_config(tmp_path: Path):
+    secret = "sk-test-secret-do-not-store"
+    template = (
+        "tests:\n"
+        "  - vars: {question: 'poem'}\n"
+        "    assert:\n"
+        "      - type: llm-rubric\n"
+        "        value: poetic\n"
+        "        provider:\n"
+        "          id: 'anthropic:messages:claude-sonnet-4-6'\n"
+        "          config: {apiKey: SECRET, apiBaseUrl: 'https://example.invalid'}\n"
+    )
+    case, cases = _import_config(tmp_path, "dict-pin", template.replace("SECRET", secret))
+    rubric = _rubric(case)
+    assert rubric.provider == "anthropic:messages:claude-sonnet-4-6"
+    assert rubric.provider_config_present is True
+    on_disk = "".join(p.read_text(encoding="utf-8") for p in cases.glob("*.json"))
+    for leaked in (secret, "apiKey", "apiBaseUrl", "example.invalid"):
+        assert leaked not in on_disk
+        assert leaked not in case.model_dump_json()
+    # Rotating the secret does not mint a new case (config is not hashed).
+    config = tmp_path / "dict-pin" / "promptfooconfig.yaml"
+    config.write_text(template.replace("SECRET", "sk-rotated-secret"), encoding="utf-8")
+    again = import_promptfoo_config(config, cases_dir=cases)
+    assert again.imported == [] and len(again.existing) == 1
+    assert "sk-rotated-secret" not in "".join(
+        p.read_text(encoding="utf-8") for p in cases.glob("*.json")
+    )
+
+    # An empty config mapping is not config: id imports clean.
+    clean, _ = _import_config(
+        tmp_path,
+        "dict-pin-empty-config",
+        "tests:\n"
+        "  - vars: {question: 'poem'}\n"
+        "    assert:\n"
+        "      - type: llm-rubric\n"
+        "        value: poetic\n"
+        "        provider: {id: 'openai:gpt-4.1', config: {}}\n",
+    )
+    assert _rubric(clean).provider == "openai:gpt-4.1"
+    assert _rubric(clean).provider_config_present is False
+
+
+def test_pinned_provider_grades_rubric_over_env_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    case, _ = _import_config(
+        tmp_path,
+        "pinned-grades",
+        "tests:\n"
+        "  - vars: {question: 'poem'}\n"
+        "    assert:\n"
+        "      - type: llm-rubric\n"
+        "        value: poetic\n"
+        "        provider: 'anthropic:messages:claude-sonnet-4-6'\n",
+    )
+    # Both keys set: the env default would pick OpenAI (which would
+    # FAIL here); the pin must win and grade with the pinned model.
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    openai_models: list = []
+    anthropic_models: list = []
+    monkeypatch.setitem(
+        sys.modules, "openai", fake_openai_module("FAIL|0.1|no", models=openai_models)
+    )
+    monkeypatch.setitem(
+        sys.modules, "anthropic", fake_anthropic_module("PASS|0.9|poetic", anthropic_models)
+    )
+    diff = check_case(case, candidate("roses are red"))
+    assert not diff.is_regression
+    assert anthropic_models == ["claude-sonnet-4-6"]
+    assert openai_models == []
+    result = next(r for r in diff.judge_results if r.judge == "assertion:llm-rubric")
+    assert result.details["provider"] == "anthropic"
+    assert result.details["model"] == "claude-sonnet-4-6"
+    assert result.details["pinned_provider"] == "anthropic:messages:claude-sonnet-4-6"
+
+
+@pytest.mark.parametrize(
+    ("provider", "vendor", "model"),
+    [
+        ("openai:gpt-4.1", "openai", "gpt-4.1"),
+        ("openai:chat:gpt-4.1", "openai", "gpt-4.1"),
+        ("openai:responses:gpt-5", "openai", "gpt-5"),
+        ("anthropic:claude-sonnet-4-6", "anthropic", "claude-sonnet-4-6"),
+        ("anthropic:messages:claude-sonnet-4-6", "anthropic", "claude-sonnet-4-6"),
+    ],
+)
+def test_pinned_provider_id_forms(provider, vendor, model, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    models: list = []
+    monkeypatch.setitem(sys.modules, "openai", fake_openai_module("PASS|0.9|ok", models=models))
+    monkeypatch.setitem(sys.modules, "anthropic", fake_anthropic_module("PASS|0.9|ok", models))
+    assertion = CaseAssertion(type="llm-rubric", value="poetic", provider=provider)
+    result = assertion.check("roses are red")
+    assert result.passed, result.reason
+    assert models == [model]
+    assert result.details["provider"] == vendor
+
+
+def test_explicit_rubric_judge_overrides_pin():
+    # Even an unsupported pin is bypassed by an explicit judge — the
+    # --llm-provider/--llm-model (--grader) escape hatch.
+    assertion = CaseAssertion(type="llm-rubric", value="poetic", provider="google:gemini-2.5-pro")
+    result = assertion.check("roses are red", rubric_judge=FakeRubricJudge(True))
+    assert result.passed
+
+
+@pytest.mark.parametrize(
+    "provider",
+    [
+        "google:gemini-2.5-pro",
+        "typesafe:some-model",
+        "openai:decisions:gpt-4.1",
+        "openai:embedding:text-embedding-3-small",
+        "gpt-4.1",  # bare model, no vendor
+        "openai",  # bare vendor, no model
+        "openai:chat",  # form with no model
+    ],
+)
+def test_unsupported_pinned_provider_fails_loudly(provider, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    models: list = []
+    monkeypatch.setitem(sys.modules, "openai", fake_openai_module("PASS|0.9|ok", models=models))
+    monkeypatch.setitem(sys.modules, "anthropic", fake_anthropic_module("PASS|0.9|ok", models))
+    assertion = CaseAssertion(type="llm-rubric", value="poetic", provider=provider)
+    result = assertion.check("roses are red")
+    assert not result.passed
+    assert provider in result.reason
+    assert "--llm-provider" in result.reason
+    # Never silently graded by a different model.
+    assert models == []
+
+
+def test_config_flagged_provider_fails_loudly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    case, _ = _import_config(
+        tmp_path,
+        "config-flagged",
+        "tests:\n"
+        "  - vars: {question: 'poem'}\n"
+        "    assert:\n"
+        "      - type: llm-rubric\n"
+        "        value: poetic\n"
+        "        provider:\n"
+        "          id: 'openai:gpt-4.1'\n"
+        "          config: {apiKey: 'sk-not-stored'}\n",
+    )
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    models: list = []
+    monkeypatch.setitem(sys.modules, "openai", fake_openai_module("PASS|0.9|ok", models=models))
+    diff = check_case(case, candidate("roses are red"))
+    assert diff.is_regression
+    result = next(r for r in diff.judge_results if r.judge == "assertion:llm-rubric")
+    assert not result.passed
+    assert "openai:gpt-4.1" in result.reason
+    assert "config" in result.reason
+    assert "--llm-provider" in result.reason
+    assert models == []  # not graded without the config
+    # An explicit judge still overrides the config-flagged pin.
+    assert not check_case(
+        case, candidate("roses are red"), rubric_judge=FakeRubricJudge(True)
+    ).is_regression
+
+
+def test_pinned_provider_missing_key_fails_naming_that_key(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # OpenAI key present, but the pin is Anthropic: fail naming the
+    # Anthropic key instead of grading with OpenAI.
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    assertion = CaseAssertion(
+        type="llm-rubric", value="poetic", provider="anthropic:claude-sonnet-4-6"
+    )
+    result = assertion.check("roses are red")
+    assert not result.passed
+    assert "ANTHROPIC_API_KEY" in result.reason
+
+
+def test_old_case_json_without_provider_fields_loads():
+    assertion = CaseAssertion.model_validate({"type": "llm-rubric", "value": "poetic"})
+    assert assertion.provider is None
+    assert assertion.provider_config_present is False
+
+
+def test_reimport_with_changed_options_pin_not_shadowed(tmp_path: Path):
+    template = (
+        "tests:\n"
+        "  - vars: {question: 'poem'}\n"
+        "    options: {provider: 'PIN'}\n"
+        "    assert: [{type: llm-rubric, value: poetic}]\n"
+    )
+    case, cases = _import_config(tmp_path, "pin-change", template.replace("PIN", "openai:a"))
+    config = tmp_path / "pin-change" / "promptfooconfig.yaml"
+    # Same pin: idempotent. Changed pin: a new case, not "already
+    # present" with the stale grader.
+    same = import_promptfoo_config(config, cases_dir=cases)
+    assert same.imported == [] and len(same.existing) == 1
+    config.write_text(template.replace("PIN", "openai:b"), encoding="utf-8")
+    changed = import_promptfoo_config(config, cases_dir=cases)
+    assert len(changed.imported) == 1
+    assert changed.imported[0].case_id != case.case_id
+    assert _rubric(changed.imported[0]).provider == "openai:b"
+
+
+def test_cli_eval_case_honours_pin_and_flag_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    case, cases = _import_config(
+        tmp_path,
+        "cli-pin",
+        "tests:\n"
+        "  - vars: {question: 'poem'}\n"
+        "    assert:\n"
+        "      - type: llm-rubric\n"
+        "        value: poetic\n"
+        "        provider: 'anthropic:claude-sonnet-4-6'\n",
+    )
+    store = tmp_path / "runs"
+    store.mkdir()
+    save_trajectory(candidate("roses are red"), store / "cand1.jsonl")
+    anthropic_models: list = []
+    openai_models: list = []
+    monkeypatch.setitem(
+        sys.modules, "anthropic", fake_anthropic_module("PASS|0.9|poetic", anthropic_models)
+    )
+    monkeypatch.setitem(
+        sys.modules, "openai", fake_openai_module("FAIL|0.1|no", models=openai_models)
+    )
+    runner = CliRunner()
+    env = {"OPENAI_API_KEY": "test-key", "ANTHROPIC_API_KEY": "test-key"}
+    base = [
+        "eval-case",
+        case.case_id,
+        "--candidate",
+        "cand1",
+        "--store-dir",
+        str(store),
+        "--cases-dir",
+        str(cases),
+    ]
+    # No flags: the pinned Anthropic grader runs (env alone would
+    # have picked OpenAI and failed the case).
+    result = runner.invoke(app, base, env=env)
+    assert result.exit_code == 0, result.output
+    assert anthropic_models == ["claude-sonnet-4-6"]
+    assert openai_models == []
+    # --llm-provider overrides the pin, like Promptfoo's --grader.
+    result = runner.invoke(app, [*base, "--llm-provider", "openai"], env=env)
+    assert result.exit_code == 1, result.output
+    assert len(openai_models) == 1

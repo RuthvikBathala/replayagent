@@ -17,6 +17,21 @@ when the case is checked (that needs ``OPENAI_API_KEY`` or
 ``ANTHROPIC_API_KEY`` at check time; without one the assertion fails
 loudly instead of passing).
 
+A rubric's pinned grading provider is imported with it, resolved the
+way Promptfoo resolves it: the assertion's ``provider`` wins over the
+test's ``options.provider``, which wins over
+``defaultTest.options.provider``. Only the provider id is stored —
+a mapping-form provider's ``config`` (which can hold ``apiKey`` /
+``apiBaseUrl`` secrets) is never written to the case file; instead
+the assertion records that config was present, and checking it fails
+loudly rather than grading without the config. A pinned grader
+replayagent cannot run (anything but ``openai:<model>`` /
+``anthropic:<model>`` and their ``chat``/``responses``/``messages``
+forms) likewise fails loudly at check time instead of silently
+grading with a different model; ``eval-case --llm-provider`` /
+``--llm-model`` overrides the pin, like Promptfoo's ``--grader``.
+Deterministic assertions ignore ``provider`` — they do not grade.
+
 Assertions replayagent cannot enforce (``similar``, ``javascript``,
 ``python``, ...) are never silently dropped: they are reported in the
 import result and recorded in the case metadata. A test whose
@@ -159,6 +174,77 @@ def _case_id(test_key: dict[str, Any]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
 
 
+def _provider_pin(raw: Any) -> tuple[str, bool] | None:
+    """Normalise one Promptfoo ``provider`` value to ``(id, config_present)``.
+
+    ``None`` means "no pin here" (absent/empty), so resolution falls
+    through to the next level. A string is the provider id. A mapping
+    contributes only its ``id`` plus whether a non-empty ``config``
+    was present — the config itself is never returned, so it can
+    never reach a case file (it may hold ``apiKey`` secrets). Any
+    other shape becomes a placeholder id that enforcement rejects
+    loudly, without echoing the raw value (which could contain
+    secrets) into the case.
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        return (raw.strip(), False) if raw.strip() else None
+    if isinstance(raw, dict):
+        if not raw:
+            return None
+        provider_id = raw.get("id")
+        if not isinstance(provider_id, str) or not provider_id.strip():
+            provider_id = "<provider mapping without id>"
+        return provider_id.strip(), bool(raw.get("config"))
+    if isinstance(raw, (int, float, bool)):
+        return str(raw), False
+    return f"<unsupported provider {type(raw).__name__}>", False
+
+
+def _options_provider(container: dict[str, Any]) -> Any:
+    options = container.get("options")
+    return options.get("provider") if isinstance(options, dict) else None
+
+
+def _resolve_grading_provider(
+    raw_assert: dict[str, Any], test: dict[str, Any], default_test: dict[str, Any]
+) -> tuple[str | None, bool]:
+    """Pinned grader for one rubric assertion, Promptfoo precedence:
+    assertion ``provider`` > test ``options.provider`` >
+    ``defaultTest.options.provider``."""
+    for raw in (
+        raw_assert.get("provider"),
+        _options_provider(test),
+        _options_provider(default_test),
+    ):
+        pin = _provider_pin(raw)
+        if pin is not None:
+            return pin
+    return None, False
+
+
+def _hashable_asserts(raw_asserts: list[Any]) -> list[Any]:
+    """Assertions as hashed into the case id, provider config redacted.
+
+    The raw assertion list feeds the id hash; a mapping-form
+    ``provider`` is reduced to its id + config-present flag so a
+    config secret is never hashed into a case id and rotating it
+    does not mint a duplicate case. Assertions without a mapping
+    provider hash exactly as before, keeping their case ids stable.
+    """
+    hashed: list[Any] = []
+    for raw in raw_asserts:
+        if isinstance(raw, dict) and isinstance(raw.get("provider"), (dict, list)):
+            pin = _provider_pin(raw["provider"])
+            raw = {
+                **raw,
+                "provider": ({"id": pin[0], "config_present": pin[1]} if pin is not None else None),
+            }
+        hashed.append(raw)
+    return hashed
+
+
 def _provider_label(config: dict[str, Any]) -> str:
     providers = config.get("providers")
     if isinstance(providers, list) and providers:
@@ -228,11 +314,21 @@ def import_promptfoo_config(
                 )
             elif kind in ENFORCEABLE_ASSERTION_TYPES:
                 threshold = raw.get("threshold")
+                # Only llm-rubric grades, so only it carries the
+                # pinned grading provider; deterministic assertions
+                # ignore any provider written on them / the test.
+                provider, config_present = (
+                    _resolve_grading_provider(raw, test, default_test)
+                    if kind == "llm-rubric"
+                    else (None, False)
+                )
                 assertions.append(
                     CaseAssertion(
                         type=kind,
                         value=_assertion_value(raw.get("value")),
                         threshold=float(threshold) if threshold is not None else None,
+                        provider=provider,
+                        provider_config_present=config_present,
                     )
                 )
             else:
@@ -273,9 +369,22 @@ def import_promptfoo_config(
                 {"type": s.type, "value": s.value, "reason": s.reason} for s in skipped
             ]
 
-        case_id = _case_id(
-            {"name": name, "vars": vars_, "assert": raw_asserts, "agent": agent_name}
-        )
+        test_key: dict[str, Any] = {
+            "name": name,
+            "vars": vars_,
+            "assert": _hashable_asserts(raw_asserts),
+            "agent": agent_name,
+        }
+        if any(a.provider is not None or a.provider_config_present for a in assertions):
+            # The resolved pins are part of the case's identity: a pin
+            # coming from test/defaultTest options is not in the raw
+            # assertions, and a case imported before pins were
+            # enforced must not shadow the pinned import as "already
+            # present". Suites with no pin keep their previous ids.
+            test_key["grading_providers"] = [
+                [a.provider, a.provider_config_present] for a in assertions
+            ]
+        case_id = _case_id(test_key)
         baseline_steps = (
             [Step(type=StepType.FINAL_ANSWER, payload={"text": expected_answer})]
             if expected_answer is not None

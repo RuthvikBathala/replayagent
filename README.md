@@ -154,8 +154,18 @@ Grading a rubric needs an LLM API key at `eval-case` time: set
 `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY` (picked automatically when it is the
 only key set; force a provider/model with `--llm-provider` / `--llm-model`).
 With no key available the rubric assertion fails with that reason instead of
-passing silently. Cases imported before rubric enforcement (rubric recorded
-in `promptfoo_skipped_assertions` metadata) are enforced too, no re-import
+passing silently. A pinned grading provider is imported and enforced: a
+rubric's `provider` (else the test's `options.provider`, else
+`defaultTest.options.provider` — assertion wins, as in Promptfoo) decides
+who grades it, so `provider: openai:gpt-4.1` is graded by that model, not by
+whatever the environment picks. `--llm-provider` / `--llm-model` overrides
+the pin (Promptfoo's `--grader`). Only the provider id is stored: a
+mapping-form provider's `config` (which can hold an `apiKey`) is never
+written to the case file, and a rubric pinned to a grader replayagent cannot
+run — a non-OpenAI/Anthropic provider, or one carrying config — fails loudly
+naming the grader instead of silently grading with a different model. Cases
+imported before rubric enforcement (rubric recorded in
+`promptfoo_skipped_assertions` metadata) are enforced too, no re-import
 needed — though their threshold was not recorded, so the judge's pass/fail
 decides there.
 

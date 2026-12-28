@@ -364,11 +364,15 @@ def eval_case(
         None,
         "--llm-provider",
         help="Provider grading llm-rubric assertions (and --judge llm): "
-        "openai | anthropic. Defaults to whichever of OPENAI_API_KEY / "
-        "ANTHROPIC_API_KEY is set (OpenAI first).",
+        "openai | anthropic. Overrides a case's pinned grader (imported "
+        "from Promptfoo), like Promptfoo's --grader. Without it, a pinned "
+        "grader wins; with neither, whichever of OPENAI_API_KEY / "
+        "ANTHROPIC_API_KEY is set is used (OpenAI first).",
     ),
     llm_model: str | None = typer.Option(
-        None, "--llm-model", help="Model grading llm-rubric assertions."
+        None,
+        "--llm-model",
+        help="Model grading llm-rubric assertions. Overrides a case's pinned grader.",
     ),
     store_dir: Path | None = typer.Option(None, "--store-dir", help="Run store directory."),
     cases_dir: Path | None = typer.Option(None, "--cases-dir", help="Regression cases directory."),
@@ -378,6 +382,8 @@ def eval_case(
     The case's own assertions always run, including llm-rubric ones —
     those are graded by an LLM judge and need OPENAI_API_KEY or
     ANTHROPIC_API_KEY set; without a key they fail rather than pass.
+    A rubric's pinned grader (imported from Promptfoo) is honoured
+    unless --llm-provider / --llm-model explicitly overrides it.
     """
     try:
         case = load_case(case_id, cases_dir)
@@ -387,9 +393,17 @@ def eval_case(
     judges = (
         _build_judges(judge, tools_mode, check_args, llm_provider, llm_model) if judge else None
     )
-    diff = check_case(
-        case, cand, judges=judges, rubric_judge=_rubric_judge(llm_provider, llm_model)
+    # Only an explicitly given --llm-provider/--llm-model becomes the
+    # rubric judge (overriding any pinned grader). With neither flag,
+    # pass None so check_case applies each assertion's pin, then the
+    # environment default — building a judge unconditionally here
+    # would silently override every pin with the env default.
+    rubric_judge = (
+        _rubric_judge(llm_provider, llm_model)
+        if (llm_provider is not None or llm_model is not None)
+        else None
     )
+    diff = check_case(case, cand, judges=judges, rubric_judge=rubric_judge)
     terminal_report(diff, console)
     raise typer.Exit(code=1 if diff.is_regression else 0)
 

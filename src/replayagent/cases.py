@@ -46,11 +46,27 @@ class CaseAssertion(BaseModel):
     when set, is the minimum judge score). Anything else — and a
     rubric that cannot be graded, e.g. because no LLM API key is
     configured — fails loudly rather than passing silently.
+
+    ``provider`` is the grading provider pinned by the suite author
+    for an ``llm-rubric`` assertion: the raw Promptfoo provider id
+    (e.g. ``openai:gpt-4.1`` or
+    ``anthropic:messages:claude-sonnet-4-6``), resolved at import
+    from the assertion's ``provider``, else the test's
+    ``options.provider``, else ``defaultTest.options.provider``.
+    It is ``None`` for deterministic assertions and for rubrics with
+    no pin (old case files without the field load the same way).
+    ``provider_config_present`` records that the pinned provider was
+    written in mapping form with a non-empty ``config``: the config
+    itself is never stored (it can hold ``apiKey`` / ``apiBaseUrl``
+    secrets), and enforcement fails loudly instead of grading
+    without it. See :meth:`_check_rubric` for grader precedence.
     """
 
     type: str
     value: str | list[str] | None = None
     threshold: float | None = None
+    provider: str | None = None
+    provider_config_present: bool = False
 
     def check(
         self,
@@ -63,9 +79,12 @@ class CaseAssertion(BaseModel):
 
         ``rubric_judge`` supplies the provider/model for an
         ``llm-rubric`` assertion (its own criteria are replaced by
-        this assertion's rubric); without one, the provider is picked
-        from ``OPENAI_API_KEY`` / ``ANTHROPIC_API_KEY`` in the
-        environment. Deterministic assertions ignore both arguments.
+        this assertion's rubric) and overrides the assertion's pinned
+        ``provider`` — the equivalent of Promptfoo's ``--grader``.
+        Without one, a pinned provider grades the rubric; with
+        neither, the provider is picked from ``OPENAI_API_KEY`` /
+        ``ANTHROPIC_API_KEY`` in the environment. Deterministic
+        assertions ignore both arguments.
         """
         if candidate_answer is None:
             return self._result(False, "candidate has no final answer")
@@ -120,35 +139,123 @@ class CaseAssertion(BaseModel):
             + (f" (expected {self.value!r})" if not passed and self.value is not None else ""),
         )
 
+    def _pinned_judge(self, rubric: str) -> LLMJudge | JudgeResult:
+        """Build the judge for this assertion's pinned provider.
+
+        Returns a failing :class:`JudgeResult` instead when the pin
+        cannot be honoured exactly — an unsupported provider id, or a
+        provider whose Promptfoo ``config`` was not imported — so the
+        rubric is never silently graded by a different model than the
+        suite author chose. Supported ids are ``openai:<model>``,
+        ``openai:chat:<model>``, ``openai:responses:<model>``,
+        ``anthropic:<model>`` and ``anthropic:messages:<model>``
+        (the model may itself contain ``:`` in the three-part forms).
+        """
+        override_hint = (
+            "Grade it explicitly with --llm-provider/--llm-model "
+            "(which overrides the pinned grader), or re-import the suite "
+            "with a supported grader."
+        )
+        if self.provider_config_present:
+            return self._result(
+                False,
+                f"llm-rubric assertion pins grading provider {self.provider!r} "
+                "with provider config, which replayagent does not import "
+                "(config can contain secrets such as apiKey) — not graded "
+                f"without it, so not passed. {override_hint}",
+            )
+        provider_id = (self.provider or "").strip()
+        parts = provider_id.split(":")
+        vendor = parts[0].lower() if parts else ""
+        # Promptfoo sub-provider names: as a second segment they name
+        # an API surface, not a model, so "openai:chat" (no model) and
+        # "openai:embedding:<model>" are not chat graders.
+        sub_providers = {
+            "assistant",
+            "chat",
+            "completion",
+            "decisions",
+            "embedding",
+            "embeddings",
+            "image",
+            "messages",
+            "moderation",
+            "realtime",
+            "responses",
+            "transcription",
+            "tts",
+        }
+        model: str | None = None
+        if vendor in ("openai", "anthropic") and len(parts) == 2:
+            if parts[1].lower() not in sub_providers:
+                model = parts[1]
+        elif vendor == "openai" and len(parts) >= 3 and parts[1].lower() in ("chat", "responses"):
+            model = ":".join(parts[2:])
+        elif vendor == "anthropic" and len(parts) >= 3 and parts[1].lower() == "messages":
+            model = ":".join(parts[2:])
+        if model is None or not model.strip() or any(c.isspace() for c in model) or "{{" in model:
+            return self._result(
+                False,
+                f"llm-rubric assertion pins unsupported grading provider "
+                f"{self.provider!r} — replayagent grades rubrics with OpenAI "
+                "(openai:<model>) or Anthropic (anthropic:<model>) only, and "
+                f"will not silently grade with a different model. {override_hint}",
+            )
+        return LLMJudge(criteria=rubric, provider=vendor, model=model.strip())
+
     def _check_rubric(
         self,
         candidate_answer: str,
         rubric_judge: LLMJudge | None,
         task_input: dict[str, Any] | None,
     ) -> JudgeResult:
+        """Grade the rubric. Grader precedence, highest first:
+
+        1. ``rubric_judge`` passed by the caller (the CLI's explicit
+           ``--llm-provider`` / ``--llm-model``, Promptfoo's
+           ``--grader`` equivalent) — overrides any pin, including an
+           unsupported or config-carrying one.
+        2. This assertion's pinned ``provider`` (imported from the
+           Promptfoo assertion / test / ``defaultTest``).
+        3. The environment default (:func:`llm_judge_from_env`).
+        """
         rubric = "\n".join(self.value) if isinstance(self.value, list) else (self.value or "")
         if not rubric.strip():
             return self._result(
                 False, "llm-rubric assertion has no rubric text — not enforced, so not passed"
             )
-        judge = rubric_judge or llm_judge_from_env(criteria=rubric)
+        if rubric_judge is not None:
+            judge: LLMJudge = rubric_judge
+        elif self.provider is not None or self.provider_config_present:
+            pinned = self._pinned_judge(rubric)
+            if isinstance(pinned, JudgeResult):
+                return pinned
+            judge = pinned
+        else:
+            judge = llm_judge_from_env(criteria=rubric)
         try:
             verdict = judge.evaluate_rubric(
                 rubric, candidate_answer, task_input=task_input, threshold=self.threshold
             )
         except Exception as exc:  # missing key, provider error, bad verdict: fail closed
+            key_name = "OPENAI_API_KEY" if judge.provider == "openai" else "ANTHROPIC_API_KEY"
             return self._result(
                 False,
                 f"llm-rubric assertion could not be evaluated: {exc} "
-                "Set OPENAI_API_KEY, or ANTHROPIC_API_KEY (with the anthropic "
-                "provider), to grade rubric assertions.",
+                f"Set {key_name} to grade rubric assertions with the "
+                f"{judge.provider} provider.",
             )
         return JudgeResult(
             judge=f"assertion:{self.type}",
             passed=verdict.passed,
             score=verdict.score,
             reason=verdict.reason,
-            details={"type": self.type, "value": self.value, **verdict.details},
+            details={
+                "type": self.type,
+                "value": self.value,
+                "pinned_provider": self.provider,
+                **verdict.details,
+            },
         )
 
     def _result(self, passed: bool, reason: str) -> JudgeResult:
@@ -157,7 +264,13 @@ class CaseAssertion(BaseModel):
             passed=passed,
             score=1.0 if passed else 0.0,
             reason=reason,
-            details={"type": self.type, "value": self.value, "threshold": self.threshold},
+            details={
+                "type": self.type,
+                "value": self.value,
+                "threshold": self.threshold,
+                "provider": self.provider,
+                "provider_config_present": self.provider_config_present,
+            },
         )
 
 
@@ -381,10 +494,13 @@ def check_case(
     a longer answer, which is not what the case ever required.
 
     ``llm-rubric`` assertions are always enforced, whatever ``judges``
-    says: each is graded by ``rubric_judge`` (provider/model only; the
-    rubric text replaces its criteria) or, without one, by a judge
-    built from ``OPENAI_API_KEY`` / ``ANTHROPIC_API_KEY``. With no key
-    available the assertion fails with that reason instead of passing.
+    says: each is graded by ``rubric_judge`` when given (provider/model
+    only; the rubric text replaces its criteria — this overrides a
+    pinned grader), else by the assertion's pinned ``provider`` when
+    it has one, else by a judge built from ``OPENAI_API_KEY`` /
+    ``ANTHROPIC_API_KEY``. With no key available — or a pin replayagent
+    cannot honour — the assertion fails with that reason instead of
+    passing or grading with a different model.
     """
     assertions = [*case.assertions, *_legacy_rubric_assertions(case)]
     if judges is None:
